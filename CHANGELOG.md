@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choose the first admissible value of repeated Open Graph and Twitter media properties.
 - Ignore unmatched `</audio>`/`</video>` close tags in constant time and close out-of-order media elements without rescanning open contexts.
 - Fall through refused page media hints (Open Graph, JSON-LD, HTML audio/video) to the next admitted hint instead of dropping the media URL.
 - Preserve the reserved storage-key refusal if logging its warning fails.

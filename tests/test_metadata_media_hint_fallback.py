@@ -1,9 +1,33 @@
 from __future__ import annotations
 
+import pytest
+
 from archive.metadata import extract_metadata_from_html
 
 BASE_URL = "https://example.com/post"
 REFUSED = "javascript:alert(1)"
+
+
+@pytest.mark.parametrize(
+    "prop",
+    ["og:audio", "og:audio:url", "twitter:player:stream", "og:video", "og:video:url"],
+)
+@pytest.mark.parametrize(
+    "values",
+    [(REFUSED, "/episode.mp3"), ("/episode.mp3", REFUSED), ("/episode.mp3", "/later.mp3")],
+)
+def test_repeated_media_property_keeps_first_admitted_value(prop, values) -> None:
+    tags = "".join(f'<meta property="{prop}" content="{value}">' for value in values)
+    html = (
+        '<meta property="og:title" content="First title">'
+        '<meta property="og:title" content="Second title">'
+        f"{tags}<video src='/fallback.mp4'></video>"
+    )
+
+    result = extract_metadata_from_html(html, base_url=BASE_URL)
+
+    assert result.media_url == "https://example.com/episode.mp3"
+    assert result.title == "First title"
 
 
 def test_refused_open_graph_hint_falls_through_to_the_next_admitted_hint() -> None:
@@ -19,6 +43,18 @@ def test_refused_open_graph_hint_falls_through_to_the_next_admitted_hint() -> No
 
     assert result.media_url == "https://example.com/media/episode.mp3"
     assert result.audio_url == "https://example.com/media/episode.mp3"
+
+
+def test_media_property_priority_precedes_document_order() -> None:
+    html = f"""
+    <meta property="og:audio:url" content="/secondary.mp3">
+    <meta property="og:audio" content="{REFUSED}">
+    <meta property="og:audio" content="/preferred.mp3">
+    """
+
+    result = extract_metadata_from_html(html, base_url=BASE_URL)
+
+    assert result.media_url == "https://example.com/preferred.mp3"
 
 
 def test_refused_jsonld_hint_falls_through_to_the_next_admitted_field() -> None:

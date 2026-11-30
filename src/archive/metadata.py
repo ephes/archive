@@ -34,6 +34,13 @@ MAX_METADATA_BYTES = 1024 * 1024
 MAX_JSONLD_DEPTH = 32
 MAX_JSONLD_NODES = 10000
 _METADATA_CHUNK_SIZE = 8192
+_MEDIA_META_PROPERTIES = (
+    "og:audio",
+    "og:audio:url",
+    "twitter:player:stream",
+    "og:video",
+    "og:video:url",
+)
 REQUEST_HEADERS = {
     "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
     "User-Agent": "archive-bot/1.0 (+https://archive.home.xn--wersdrfer-47a.de/)",
@@ -115,6 +122,7 @@ class _MetadataHTMLParser(HTMLParser):
         super().__init__()
         self.title_parts: list[str] = []
         self.meta: dict[str, str] = {}
+        self.media_meta: dict[str, list[str]] = {key: [] for key in _MEDIA_META_PROPERTIES}
         self.jsonld_blobs: list[str] = []
         self.media_candidates: list[ExtractedMediaCandidate] = []
         self._seen_media_candidates: set[ExtractedMediaCandidate] = set()
@@ -148,10 +156,16 @@ class _MetadataHTMLParser(HTMLParser):
             content = (attr_map.get("content") or "").strip()
             if not content:
                 return
-            for key_name in ("property", "name", "itemprop"):
-                key = (attr_map.get(key_name) or "").strip().lower()
-                if key and key not in self.meta:
-                    self.meta[key] = content
+            keys = {
+                (attr_map.get(name) or "").strip().lower()
+                for name in ("property", "name", "itemprop")
+            }
+            keys.discard("")
+            for key in keys:
+                if key in self.media_meta:
+                    self.media_meta[key].append(content)
+                else:
+                    self.meta.setdefault(key, content)
             return
 
         if tag == "article":
@@ -412,11 +426,7 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
     if original_published_at is None:
         original_published_at = jsonld_metadata.original_published_at
     media_url = _first_admitted_url(
-        meta.get("og:audio"),
-        meta.get("og:audio:url"),
-        meta.get("twitter:player:stream"),
-        meta.get("og:video"),
-        meta.get("og:video:url"),
+        *(value for key in _MEDIA_META_PROPERTIES for value in parser.media_meta[key]),
         jsonld_metadata.media_url,
         *(
             candidate.url

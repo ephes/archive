@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
@@ -181,13 +182,16 @@ class ReservationStorageDeleteError(RuntimeError):
         self.deleted_count = deleted_count
 
 
+ReservationReleaseState = Literal["retained", "absent", "unverified"]
+
+
 class ReservationReleaseError(RuntimeError):
     """A database failure while retiring a reservation, with confirmed storage deletes."""
 
-    def __init__(self, deleted_count: int, *, reservation_retained: bool) -> None:
+    def __init__(self, deleted_count: int, *, reservation_state: ReservationReleaseState) -> None:
         super().__init__("Database failure during reservation reconciliation")
         self.deleted_count = deleted_count
-        self.reservation_retained = reservation_retained
+        self.reservation_state = reservation_state
 
 
 @dataclass(frozen=True)
@@ -225,7 +229,7 @@ def reconcile_upload_reservation(
     An incomplete or failed listing raises IncompleteArchiveMediaListingError before
     any deletion. A database failure after object deletion or during release
     raises ReservationReleaseError with the count of confirmed deletes and
-    whether a post-transaction read confirmed that the reservation remains.
+    the reservation state observed on the writer after the transaction.
     Dry runs use advisory reads without write transactions or row locks.
     """
     from archive.models import Item, PendingArchiveMediaUpload
@@ -302,20 +306,19 @@ def reconcile_upload_reservation(
             raise
         # Check committed state after atomic exits. A failed commit can mean
         # either a rollback or a successful commit whose acknowledgement was lost.
-        reservation_retained = False
+        reservation_state: ReservationReleaseState = "unverified"
         try:
-            reservation_retained = (
-                transaction.get_autocommit(using=using)
-                and PendingArchiveMediaUpload.objects.using(using)
-                .filter(pk=reservation_id, prefix=prefix)
-                .exists()
-            )
+            if transaction.get_autocommit(using=using):
+                retained = (
+                    PendingArchiveMediaUpload.objects.using(using)
+                    .filter(pk=reservation_id, prefix=prefix)
+                    .exists()
+                )
+                reservation_state = "retained" if retained else "absent"
         except DatabaseError:
             # The storage receipt still holds if the database cannot be read.
             pass
-        raise ReservationReleaseError(
-            len(deleted), reservation_retained=reservation_retained
-        ) from exc
+        raise ReservationReleaseError(len(deleted), reservation_state=reservation_state) from exc
     return ReservationReconciliation(
         state="retired",
         prefix=prefix,

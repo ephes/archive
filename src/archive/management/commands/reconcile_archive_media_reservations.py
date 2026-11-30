@@ -64,8 +64,18 @@ class Command(BaseCommand):
                 outcome = reconcile_upload_reservation(reservation_id, using=using, apply=apply)
             except ReservationReleaseError as exc:
                 deleted_count += exc.deleted_count
+                if exc.reservation_state == "absent":
+                    counts["retired"] += 1
+                    released_count += 1
+                    write_receipt(
+                        self.stderr,
+                        f"Database failure for reservation {ordinal} "
+                        "(reservation_release_confirmed_absent). "
+                        f"Confirmed object deletes: {exc.deleted_count}. Reservation is absent.",
+                    )
+                    continue
                 failed_count += 1
-                if exc.reservation_retained:
+                if exc.reservation_state == "retained":
                     detail = "Reservation remains for retry."
                 else:
                     unverified_release_count += 1

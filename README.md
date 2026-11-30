@@ -1494,12 +1494,15 @@ keeps protecting what remains. The command reports `storage_delete_failed` witho
 backend details and exits nonzero. The summary includes completed deletes from
 those reservations in `deleted`.
 If the database fails during reservation release or after some objects were
-deleted, apply reports `reservation_release_failed` without database details.
-The confirmed object deletes still count in `deleted`. The command continues
-with other reservations, counts the failure in `failed` and exits nonzero.
-Retry after the database recovers if a fresh read confirmed that the reservation
-remains. If retention could not be confirmed, inspect the reservation's state
-before retrying. If a report write or flush fails, reconciliation stops before
+deleted, apply keeps the confirmed object deletes in `deleted` and tries to
+read the reservation again on the writer outside the transaction. Confirmed
+absence is reported as `reservation_release_confirmed_absent` and counts as a
+release. A retained or unverified reservation is reported as
+`reservation_release_failed` without database details, counts in `failed` and
+makes the command exit nonzero after processing the other reservations. Retry
+a confirmed retained reservation after the database recovers. When the read
+could not verify the state, inspect the reservation before retrying.
+If a report write or flush fails, reconciliation stops before
 starting another reservation. The command error reports the mode and the
 confirmed releases and object deletes so far.
 If a listed subtree disappears, the backend returns an invalid child name, or the

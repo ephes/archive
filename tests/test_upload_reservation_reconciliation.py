@@ -327,7 +327,7 @@ def test_storage_failure_keeps_reservation_and_fails_the_command(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("failure", ["delete", "commit", "commit-ack"])
+@pytest.mark.parametrize("failure", ["delete", "commit", "commit-ack", "commit-ack-unreadable"])
 def test_database_failure_preserves_completed_storage_deletes(monkeypatch, failure):
     first = _processing_item()
     first_name = _upload(first)
@@ -338,6 +338,19 @@ def test_database_failure_preserves_completed_storage_deletes(monkeypatch, failu
     second_name = _upload(second)
     Item.objects.filter(pk__in=[first.pk, second.pk]).update(processing_started_at=None)
     first_reservation = PendingArchiveMediaUpload.objects.get(owner_item_id=first.pk)
+    connection = connections["default"]
+    fail_readback = False
+
+    def fail_follow_up_read(execute, sql, params, many, context):
+        nonlocal fail_readback
+        if (
+            fail_readback
+            and sql.startswith("SELECT")
+            and "archive_pendingarchivemediaupload" in sql
+        ):
+            fail_readback = False
+            raise OperationalError("database details")
+        return execute(sql, params, many, context)
 
     if failure == "delete":
         delete = PendingArchiveMediaUpload.delete
@@ -351,39 +364,55 @@ def test_database_failure_preserves_completed_storage_deletes(monkeypatch, failu
 
         monkeypatch.setattr(PendingArchiveMediaUpload, "delete", failing_delete)
     else:
-        connection = connections["default"]
         commit = connection.commit
 
         def fail_first_commit():
+            nonlocal fail_readback
             monkeypatch.setattr(connection, "commit", commit)
-            if failure == "commit-ack":
+            if failure.startswith("commit-ack"):
                 commit()
+            fail_readback = failure == "commit-ack-unreadable"
             raise OperationalError("database details")
 
         monkeypatch.setattr(connection, "commit", fail_first_commit)
 
     out = StringIO()
     err = StringIO()
-    with pytest.raises(CommandError, match="incomplete") as error:
-        call_command("reconcile_archive_media_reservations", "--apply", stdout=out, stderr=err)
+    command_error = ""
+    with connection.execute_wrapper(fail_follow_up_read):
+        try:
+            call_command("reconcile_archive_media_reservations", "--apply", stdout=out, stderr=err)
+        except CommandError as exc:
+            command_error = str(exc)
 
-    assert "reservation_release_failed" in err.getvalue()
+    assert not fail_readback
     assert "database details" not in err.getvalue()
     assert "Confirmed object deletes: 2." in err.getvalue()
     assert f"DELETED {second_name}" in out.getvalue()
-    assert "released=1 deleted=3 mode=apply failed=1" in out.getvalue()
     assert not any(storage.exists(name) for name in (first_name, extra_name, second_name))
     assert not PendingArchiveMediaUpload.objects.filter(owner_item_id=second.pk).exists()
+    first_still_exists = PendingArchiveMediaUpload.objects.filter(
+        pk=first_reservation.pk, prefix=first_reservation.prefix
+    ).exists()
+    assert first_still_exists is (failure in {"delete", "commit"})
+
     if failure == "commit-ack":
-        assert not PendingArchiveMediaUpload.objects.filter(pk=first_reservation.pk).exists()
-        assert "Verify the reservation state" in str(error.value)
-        assert "remains for retry" not in err.getvalue()
+        assert "reservation_release_confirmed_absent" in err.getvalue()
+        assert "retired=2" in out.getvalue()
+        assert "released=2 deleted=3 mode=apply failed=0" in out.getvalue()
+        assert not command_error
     else:
-        assert PendingArchiveMediaUpload.objects.filter(
-            pk=first_reservation.pk, prefix=first_reservation.prefix
-        ).exists()
-        assert "Reservation remains for retry" in err.getvalue()
-        assert "Retry the command" in str(error.value)
+        assert "reservation_release_failed" in err.getvalue()
+        assert "released=1 deleted=3 mode=apply failed=1" in out.getvalue()
+        assert "incomplete" in command_error
+        if failure == "commit-ack-unreadable":
+            assert "could not be confirmed" in err.getvalue()
+            assert "Verify the reservation state" in command_error
+            assert "Retry the command" not in command_error
+        else:
+            assert "Reservation remains for retry" in err.getvalue()
+            assert "Retry the command" in command_error
+            assert "Verify the reservation state" not in command_error
 
 
 @pytest.mark.django_db(transaction=True)

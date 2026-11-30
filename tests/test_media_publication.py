@@ -7,12 +7,13 @@ import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from django.core.management import call_command
-from django.db import connections, transaction
+from django.db import OperationalError, connections, transaction
 from test_media_archival import _fake_ffmpeg_run, _FakeResponse
 
 from archive.management.commands.run_metadata_worker import ItemProcessingStalled
 from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.media_storage import (
+    ArchiveMediaDeletionError,
     delete_unreferenced_archive_media_paths,
     iter_archive_media_object_names,
 )
@@ -416,6 +417,46 @@ def test_delete_never_removes_committed_reference(owns_reservation):
 
     assert not delete_unreferenced_archive_media_paths((path,), owns_reservation=owns_reservation)
     assert storage.exists(path)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("failure", ["callback", "second_commit"])
+def test_delete_failure_carries_acknowledged_paths(monkeypatch, failure):
+    paths = ("items/7/audio/a/source.mp3", "items/7/audio/b/source.mp3")
+    storage = storages["archive_media"]
+    for path in paths:
+        storage.save(path, ContentFile(b"orphan"))
+    delete = storage.delete
+    calls = []
+    callback_error = ValueError("synthetic receipt fault")
+    commit_error = OperationalError("synthetic commit fault")
+    connection = connections["default"]
+    commit = connection.commit
+
+    def fail_commit():
+        monkeypatch.setattr(connection, "commit", commit)
+        raise commit_error
+
+    def track_delete(path):
+        calls.append(path)
+        delete(path)
+        if failure == "second_commit" and path == paths[1]:
+            monkeypatch.setattr(connection, "commit", fail_commit)
+
+    def write_receipt():
+        if failure == "callback":
+            raise callback_error
+
+    monkeypatch.setattr(storage, "delete", track_delete)
+    expected = paths[:1] if failure == "callback" else paths
+    with pytest.raises(ArchiveMediaDeletionError) as caught:
+        delete_unreferenced_archive_media_paths(paths, on_deleted=write_receipt)
+
+    assert tuple(calls) == expected
+    assert all(not storage.exists(path) for path in expected)
+    assert storage.exists(paths[1]) is (failure == "callback")
+    assert caught.value.deleted_paths == expected
+    assert caught.value.__cause__ is (callback_error if failure == "callback" else commit_error)
 
 
 @pytest.mark.django_db(transaction=True)

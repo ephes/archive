@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve acknowledged archive media deletions in failure receipts and avoid repeating a confirmed article-audio deletion during compensation.
 - Count confirmed reservation absence after a release transaction error as a release, and request manual verification only when the writer cannot verify the state.
 - Run orphan sweep inventory and deletion checks on the media writer and refuse deletion with split Item and reservation writers.
 - Close the S3 range response body after the final byte while keeping the reader seekable.

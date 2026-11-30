@@ -11,6 +11,7 @@ from urllib.error import URLError
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
+from django.db import OperationalError, connection
 from django.urls import reverse
 from django.utils import timezone
 
@@ -435,6 +436,39 @@ def test_losing_copy_reloads_winner_and_discards_own_upload(
         Path(storage.path(winner.article_audio_file.name))
     ]
     assert not PendingArchiveMediaUpload.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_losing_copy_does_not_repeat_confirmed_delete(
+    article, synthetic_audio_download, monkeypatch
+):
+    def change_title_during_download(*args, **kwargs):
+        Item.objects.filter(pk=article.pk).update(title="New title")
+        return synthetic_audio_download(*args, **kwargs)
+
+    storage = storages["archive_media"]
+    delete = storage.delete
+    commit = connection.commit
+    deleted = []
+
+    def fail_commit():
+        monkeypatch.setattr(connection, "commit", commit)
+        raise OperationalError("synthetic reservation release fault")
+
+    def delete_then_fail_release(path):
+        delete(path)
+        if not deleted:
+            monkeypatch.setattr(connection, "commit", fail_commit)
+        deleted.append(path)
+
+    monkeypatch.setattr(article_audio, "urlopen", change_title_during_download)
+    monkeypatch.setattr(storage, "delete", delete_then_fail_release)
+    with pytest.raises(ArticleAudioGenerationError, match="storage is temporarily unavailable"):
+        store_generated_article_audio(article)
+
+    (path,) = deleted
+    assert not storage.exists(path)
+    assert PendingArchiveMediaUpload.objects.filter(prefix=path.rsplit("/", 1)[0] + "/").exists()
 
 
 def test_publication_refusal_survives_cleanup_and_log_failures(article, settings, monkeypatch):

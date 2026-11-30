@@ -22,6 +22,7 @@ from archive.api_responses import (
 )
 from archive.media_archival import save_reserved_media_file
 from archive.media_storage import (
+    ArchiveMediaDeletionError,
     delete_unreferenced_archive_media_paths,
     release_pending_archive_media_paths,
 )
@@ -276,8 +277,11 @@ def store_generated_article_audio(item: Item, timeout: int = 30) -> None:
             item.refresh_from_db(fields=list(values))
             if not item.article_audio_file:
                 raise ArticleAudioGenerationError("Article audio changed during download")
-        except BaseException:
-            if stored_name:
+        except BaseException as exc:
+            confirmed_deleted = (
+                isinstance(exc, ArchiveMediaDeletionError) and stored_name in exc.deleted_paths
+            )
+            if stored_name and not confirmed_deleted:
                 try:
                     delete_unreferenced_archive_media_paths(
                         (stored_name,),

@@ -1526,8 +1526,13 @@ reservation in the Django shell, then rerun orphan cleanup. Do not expire
 reservations solely by age. Direct callers of `archive_item_audio` receive staged,
 reserved objects and must either publish them (releasing the reservations in the
 publishing transaction) or discard them with
-`delete_unreferenced_archive_media_paths(..., owns_reservation=True)`; the worker
-service handles this lifecycle automatically. Apply migration `0021` before running
+`delete_unreferenced_archive_media_paths(..., owns_reservation=True)`. The worker
+service handles this lifecycle automatically. If a deletion batch fails after
+storage has acknowledged a delete, `ArchiveMediaDeletionError.deleted_paths`
+contains the acknowledged paths in order and the exception chains the original
+failure. The receipt includes deletes acknowledged before a receipt callback or
+database commit failed. Inspect any remaining reservation with the recovery
+procedure above before retrying cleanup. Apply migration `0021` before running
 updated workers.
 
 Generated summary output must be a JSON object with nonempty string

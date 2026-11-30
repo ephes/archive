@@ -22,6 +22,16 @@ class _ArchiveMediaListingLimitExceeded(Exception):
     """The prefix exceeds the caller’s directory or object budget."""
 
 
+class ArchiveMediaDeletionError(RuntimeError):
+    """A failed deletion batch with a receipt for acknowledged storage deletes."""
+
+    def __init__(self, deleted_paths: tuple[str, ...]) -> None:
+        super().__init__(
+            f"Media deletion incomplete after {len(deleted_paths)} confirmed storage deletes"
+        )
+        self.deleted_paths = deleted_paths
+
+
 def item_archive_media_paths(item) -> tuple[str, ...]:
     return tuple(
         _normalized_unique_paths(
@@ -49,28 +59,35 @@ def delete_unreferenced_archive_media_paths(
     pass ``owns_reservation`` to discard their own unpublished upload.
     The optional ``on_deleted`` callback records the storage outcome immediately,
     since a later database failure cannot undo it.
+    If an exception interrupts the batch after a storage delete returns, raise
+    ``ArchiveMediaDeletionError`` with all acknowledged paths and chain the cause.
     """
     from archive.models import PendingArchiveMediaUpload
 
     storage = storages[ARCHIVE_MEDIA_STORAGE_ALIAS]
     deleted_paths: list[str] = []
-    for path in _normalized_unique_paths(paths):
-        with transaction.atomic(using=using, durable=True):
-            reservations = (
-                PendingArchiveMediaUpload.objects.using(using)
-                .select_for_update()
-                .filter(prefix=_reservation_prefix(path))
-            )
-            if not owns_reservation and reservations.exists():
-                continue
-            if _is_referenced_archive_media_path(path, using=using):
-                continue
-            storage.delete(path)
-            if on_deleted is not None:
-                on_deleted()
-            if owns_reservation:
-                reservations.delete()
-        deleted_paths.append(path)
+    try:
+        for path in _normalized_unique_paths(paths):
+            with transaction.atomic(using=using, durable=True):
+                reservations = (
+                    PendingArchiveMediaUpload.objects.using(using)
+                    .select_for_update()
+                    .filter(prefix=_reservation_prefix(path))
+                )
+                if not owns_reservation and reservations.exists():
+                    continue
+                if _is_referenced_archive_media_path(path, using=using):
+                    continue
+                storage.delete(path)
+                deleted_paths.append(path)
+                if on_deleted is not None:
+                    on_deleted()
+                if owns_reservation:
+                    reservations.delete()
+    except Exception as exc:
+        if not deleted_paths:
+            raise
+        raise ArchiveMediaDeletionError(tuple(deleted_paths)) from exc
     return deleted_paths
 
 

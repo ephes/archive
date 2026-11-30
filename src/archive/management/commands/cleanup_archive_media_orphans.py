@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from archive.media_storage import (
     ARCHIVE_MEDIA_STORAGE_ALIAS,
+    ArchiveMediaDeletionError,
     delete_unreferenced_archive_media_paths,
     iter_archive_media_object_names,
     iter_archive_media_reference_paths,
@@ -47,10 +48,6 @@ class Command(BaseCommand):
         mode_label = "delete" if delete_mode else "dry-run"
         orphaned_count = deleted_count = failed_count = 0
         too_young_count = unknown_age_count = 0
-
-        def count_delete() -> None:
-            nonlocal deleted_count
-            deleted_count += 1
 
         def progress() -> str:
             return f"mode={mode_label} deleted={deleted_count} failed={failed_count}"
@@ -107,9 +104,12 @@ class Command(BaseCommand):
                         continue
                     # Recheck reservations and references in the final transaction.
                     try:
-                        delete_unreferenced_archive_media_paths(
-                            (path,), using=using, on_deleted=count_delete
+                        deleted_count += len(
+                            delete_unreferenced_archive_media_paths((path,), using=using)
                         )
+                    except ArchiveMediaDeletionError as exc:
+                        deleted_count += len(exc.deleted_paths)
+                        raise
                     except (OSError, BotoCoreError, ClientError):
                         # Supported filesystem/S3 storage failures are independent.
                         # Database and programming errors must still abort the run.

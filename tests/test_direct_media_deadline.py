@@ -6,15 +6,19 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from email.message import Message
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO, StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.request import Request
 
 import pytest
 from django.core.files.storage import storages
 
-from archive import media_archival
+from archive import direct_media_download, media_archival, metadata
 from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.media_storage import iter_archive_media_object_names
 from archive.models import Item, ItemKind
@@ -244,6 +248,93 @@ def test_remote_transcription_failure_keeps_fixed_diagnostic(media_server, setti
     with pytest.raises(TranscriptionGenerationError) as caught:
         generate_item_transcript(item, timeout=2)
     assert str(caught.value) == "Media download failed: HTTP 404"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("metadata_mode", [False, True], ids=["media", "metadata"])
+@pytest.mark.parametrize("short_write", [False, True], ids=["complete", "short"])
+def test_stage_write_must_persist_the_whole_chunk(
+    monkeypatch, settings, metadata_mode, short_write
+):
+    url = "https://example.test/source"
+    prefix = b"<head><title>Example</title></head>" if metadata_mode else b"audio"
+    body = prefix + b"<body>Outside the metadata window</body>" if metadata_mode else prefix
+    settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES = len(prefix)
+    monkeypatch.setattr(metadata, "MAX_METADATA_BYTES", len(prefix))
+    staged = []
+
+    class Response(BytesIO):
+        headers = Message()
+        headers["Content-Type"] = "text/html" if metadata_mode else "audio/mpeg"
+        headers["Content-Length"] = str(len(body))
+
+        def getcode(self):
+            return 200
+
+        def geturl(self):
+            return url
+
+    @contextmanager
+    def open_stage(path, mode):
+        with path.open(mode) as output:
+            yield SimpleNamespace(
+                write=lambda chunk: output.write(chunk[:-1] if short_write else chunk)
+            )
+
+    def run_download(command, **kwargs):
+        path = Path(json.loads(kwargs["input"])["path"])
+        stdout = StringIO()
+        with monkeypatch.context() as child:
+            child.setattr(sys, "stdin", StringIO(kwargs["input"]))
+            child.setattr(sys, "stdout", stdout)
+            child.setattr(
+                direct_media_download,
+                "_load_safe_fetch",
+                lambda: SimpleNamespace(open_public_url=lambda *args, **kwargs: Response(body)),
+            )
+            child.setattr(
+                direct_media_download,
+                "Path",
+                lambda name: SimpleNamespace(open=lambda mode: open_stage(Path(name), mode)),
+            )
+            status = direct_media_download.main()
+        staged.append((path, status, json.loads(stdout.getvalue()), path.read_bytes()))
+        return subprocess.CompletedProcess(command, status, stdout.getvalue(), "")
+
+    monkeypatch.setattr(media_archival, "run_download", run_download)
+    monkeypatch.setattr(metadata, "run_download", run_download)
+    if metadata_mode:
+        if short_write:
+            with pytest.raises(
+                metadata.MetadataExtractionError, match="Short download stage write"
+            ):
+                metadata.extract_metadata_from_url(url)
+        else:
+            assert metadata.extract_metadata_from_url(url).title == "Example"
+    else:
+        item = Item.objects.create(original_url=url, audio_url=url, kind=ItemKind.PODCAST_EPISODE)
+        if short_write:
+            with pytest.raises(MediaArchivalError, match="Short download stage write"):
+                archive_item_audio(item)
+            assert not list(iter_archive_media_object_names())
+        else:
+            audio = archive_item_audio(item)
+            with storages["archive_media"].open(audio.object_name) as source:
+                assert source.read() == prefix
+
+    [(path, status, receipt, written)] = staged
+    assert not path.parent.exists()
+    if short_write:
+        assert status == 1
+        assert receipt == {
+            "error": "Short download stage write",
+            "safe_error": "transport error (OSError)",
+        }
+        assert written == prefix[:-1]
+    else:
+        assert status == 0
+        assert receipt["url"] == url
+        assert written == prefix
 
 
 def test_direct_media_response_close_failure_keeps_one_receipt_and_removes_stage(monkeypatch):

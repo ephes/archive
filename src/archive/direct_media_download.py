@@ -94,10 +94,12 @@ def main() -> int:
                     chunk = response.read(read_size)
                     if not chunk:
                         break
-                    size += len(chunk)
-                    if size > max_bytes:
+                    chunk_size = len(chunk)
+                    if size + chunk_size > max_bytes:
                         raise _LimitExceeded(max_bytes)
-                    output.write(chunk)
+                    if output.write(chunk) != chunk_size:
+                        raise OSError("Short download stage write")
+                    size += chunk_size
             if not metadata_mode:
                 if not size:
                     raise ValueError("Media source is empty")

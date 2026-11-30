@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reject short staging writes for direct media downloads and metadata prefixes.
 - Fall back to incremental UTF-8 decoding when an HTML metadata response declares an unusable charset.
 - Keep explicit Open Graph audio evidence for enclosure URLs without a filename suffix.
 - Choose the first admissible value of repeated Open Graph and Twitter media properties.

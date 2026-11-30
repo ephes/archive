@@ -776,7 +776,9 @@ Metadata fetching keeps its separate bounded-prefix contract and does not requir
 the complete representation or a matching full-body length. It accepts `text/html`,
 `text/xml`, `application/xml`, and structured `+xml` media types such as XHTML, RSS
 and Atom. Other types are refused before the body is read. A missing `Content-Type`
-still defaults to `text/plain` and is refused.
+still defaults to `text/plain` and is refused. Both direct media and metadata
+downloads require each staging write to report the complete chunk. A short
+write fails the download, and the parent discards the temporary file.
 YouTube page downloads have a separate disposable process whose elapsed budget
 also covers retries and postprocessing, in addition to the existing socket timeout.
 

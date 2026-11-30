@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Retire stale archive enclosures and reset archival when an admin audio edit changes the selected source.
+- Retire stale archive enclosures and reset archival when an admin edit of the original URL, kind or audio URL changes the selected source.
 - Requeue archival when an admin media URL edit changes the selected video source, clearing old video references and backoff.
 - Set the publication date for undated public captures inserted with bulk creation.
 - Fill missing publication dates when publishing captures through bulk update.

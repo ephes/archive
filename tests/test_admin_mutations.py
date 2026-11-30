@@ -533,3 +533,51 @@ def test_admin_video_url_edit_preserves_archive_when_audio_remains_selected(clie
     assert item.media_archive_status == EnrichmentStatus.COMPLETE
     assert item.archived_audio_path == "archive/selected.mp3"
     assert item.archived_audio_size_bytes == 9
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_original_url_edit_retires_archive_for_changed_video_page(client, editor_user):
+    storage = storages["archive_media"]
+    old_path = storage.save("archive/old-page.mp3", ContentFile(b"old audio"))
+    item = Item.objects.create(
+        original_url="https://www.youtube.com/watch?v=oldvideo01",
+        kind=ItemKind.VIDEO,
+        archived_audio_path=old_path,
+        archived_audio_content_type="audio/mpeg",
+        archived_audio_size_bytes=9,
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["original_url"] = "https://www.youtube.com/watch?v=newvideo02"
+    assert client.post(url, data).status_code == 302
+
+    item.refresh_from_db()
+    assert item.original_url == data["original_url"]
+    assert item.media_archive_status == EnrichmentStatus.PENDING
+    assert (
+        item.archived_audio_path,
+        item.archived_audio_content_type,
+        item.archived_audio_size_bytes,
+    ) == ("", "", 0)
+    assert not storage.exists(old_path)
+
+
+@pytest.mark.django_db
+def test_admin_notes_edit_preserves_archive_for_unchanged_source(client, editor_user):
+    item = Item.objects.create(
+        original_url="https://www.youtube.com/watch?v=samevideo1",
+        kind=ItemKind.VIDEO,
+        archived_audio_path="archive/same.mp3",
+        archived_audio_content_type="audio/mpeg",
+        archived_audio_size_bytes=9,
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["notes"] = "Edited notes"
+    assert client.post(url, data).status_code == 302
+
+    item.refresh_from_db()
+    assert item.media_archive_status == EnrichmentStatus.COMPLETE
+    assert item.archived_audio_path == "archive/same.mp3"

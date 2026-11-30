@@ -82,11 +82,8 @@ class ItemForm(ModelForm):
             item.transcript_error = ""
         if "kind" in self.changed_data:
             apply_operator_kind_override(item=item, kind=item.kind)
-        source_changed = (
-            not is_new
-            and bool({"audio_url", "media_url"}.intersection(self.changed_data))
-            and archive_media_source(item) != self._initial_media_source
-        )
+        # Original URL, kind, audio URL and media URL all feed source selection.
+        source_changed = not is_new and archive_media_source(item) != self._initial_media_source
         if source_changed:
             retired_paths = reset_item_archive_for_source_change(item=item)
             if retired_paths:

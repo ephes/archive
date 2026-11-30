@@ -503,8 +503,11 @@ def test_extract_metadata_from_url_captures_body_media_past_head_close(monkeypat
     assert metadata.audio_url == "https://cdn.example.com/ep.mp3"
 
 
+@pytest.mark.parametrize(
+    "charset", ["utf-8", "base64", "rot_13", "x-unknown", "idna", "undefined", "utf-8\0"]
+)
 def test_extract_metadata_from_url_handles_multibyte_char_split_across_chunk_boundary(
-    monkeypatch,
+    monkeypatch, charset
 ) -> None:
     """A UTF-8 character whose bytes straddle a chunk boundary must decode cleanly.
 
@@ -536,7 +539,7 @@ def test_extract_metadata_from_url_handles_multibyte_char_split_across_chunk_bou
 
     monkeypatch.setattr(
         "archive.metadata._open_metadata_url",
-        lambda request, timeout: _FakeHTTPResponse(html),
+        lambda request, timeout: _FakeHTTPResponse(html, charset=charset),
     )
 
     metadata = extract_metadata_from_url("https://example.com/euro-title")

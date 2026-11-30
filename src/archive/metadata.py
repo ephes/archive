@@ -357,8 +357,10 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     head section is not reachable within the limit.
     """
     try:
+        # bytes.decode accepts only text encodings and skips validation on empty input.
+        b"\0".decode(charset, errors="replace")
         dec = codecs.getincrementaldecoder(charset)(errors="replace")
-    except LookupError:
+    except (LookupError, ValueError):
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     parser = _MetadataHTMLParser()

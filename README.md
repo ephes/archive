@@ -594,9 +594,11 @@ Important values:
 The metadata worker's `--timeout` (default 15 seconds) is one total fetch budget,
 including DNS, connection, redirects and HTML body reads. A guarded downloader
 subprocess is killed and reaped on expiry; public-address validation, DNS pinning
-and the 1 MiB metadata window still apply. Parsing keeps incremental charset and
-body media-candidate support within that byte window. Each JSON-LD blob is
-limited to 10,000 values and depth 32 (root depth 0), including nested fields.
+and the 1 MiB metadata window still apply. Parsing uses an incremental text decoder
+for the declared charset and falls back to UTF-8 for unknown or unsupported charset
+declarations. Body media candidates are parsed within the same byte window.
+Each JSON-LD blob is limited to 10,000 values and depth 32 (root depth 0),
+including nested fields.
 Malformed JSON, decoder resource/domain errors and blobs exceeding either bound
 are ignored as a whole; other blobs and HTML metadata remain available. ARD inline
 media URLs are decoded once as JSON strings, then restricted to HTTP(S) using the

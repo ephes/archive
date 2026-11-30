@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fall back to incremental UTF-8 decoding when an HTML metadata response declares an unusable charset.
 - Keep explicit Open Graph audio evidence for enclosure URLs without a filename suffix.
 - Choose the first admissible value of repeated Open Graph and Twitter media properties.
 - Ignore unmatched `</audio>`/`</video>` close tags in constant time and close out-of-order media elements without rescanning open contexts.

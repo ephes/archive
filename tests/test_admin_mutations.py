@@ -142,14 +142,10 @@ import django
 django.setup()
 from django.core.management import call_command
 from django.contrib.auth import get_user_model
-from django.core.files.base import ContentFile
-from django.core.files.storage import storages
 from django.db import connections, transaction
 from django.test import Client
 from django.test.utils import setup_test_environment
 from django.urls import reverse
-from django.utils import timezone
-from django.utils import timezone
 from archive.models import Item, ItemKind, EnrichmentStatus
 from archive.services import request_item_reprocess
 setup_test_environment()

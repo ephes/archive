@@ -170,6 +170,54 @@ def test_extract_metadata_from_html_detects_ard_media_object_audio() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("og_audio", "og_audio_type"),
+    [
+        # WDR/ARD head without the inline media script: og:audio is the page itself.
+        ("https://www1.wdr.de/mediathek/audio/wdr5/audio-x-100.html", "audio/vnd.facebook.bridge"),
+        ("https://www1.wdr.de/mediathek/audio/wdr5/audio-x-100.html", ""),
+        ("https://example.com/episode.htm", "audio/mpeg"),
+        ("https://cdn.example.com/stream", "text/html"),
+        ("https://cdn.example.com/stream", "audio/vnd.facebook.bridge"),
+    ],
+)
+def test_extract_metadata_from_html_ignores_non_audio_og_audio_as_audio_evidence(
+    og_audio, og_audio_type
+) -> None:
+    type_meta = (
+        f'<meta property="og:audio:type" content="{og_audio_type}"/>' if og_audio_type else ""
+    )
+    metadata = extract_metadata_from_html(
+        html=f"""
+        <html><head>
+          <meta property="og:audio" content="{og_audio}"/>
+          {type_meta}
+        </head></html>
+        """,
+        base_url="https://www1.wdr.de/mediathek/audio/wdr5/audio-x-100.html",
+    )
+
+    assert metadata.audio_url == ""
+
+
+@pytest.mark.parametrize("og_audio_type", ["", "audio/mpeg", "Audio/MPEG; charset=binary"])
+def test_extract_metadata_from_html_keeps_typed_extensionless_og_audio(og_audio_type) -> None:
+    type_meta = (
+        f'<meta property="og:audio:type" content="{og_audio_type}"/>' if og_audio_type else ""
+    )
+    metadata = extract_metadata_from_html(
+        html=f"""
+        <html><head>
+          <meta property="og:audio" content="https://cdn.example.com/stream"/>
+          {type_meta}
+        </head></html>
+        """,
+        base_url="https://example.com/episode",
+    )
+
+    assert metadata.audio_url == "https://cdn.example.com/stream"
+
+
 @pytest.mark.django_db
 def test_extract_metadata_from_html_detects_video_source_elements() -> None:
     metadata = extract_metadata_from_html(

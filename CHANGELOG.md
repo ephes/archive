@@ -4,7 +4,7 @@
 
 - Reject short staging writes for direct media downloads and metadata prefixes.
 - Fall back to incremental UTF-8 decoding when an HTML metadata response declares an unusable charset, including UTF-16 or UTF-32 without a byte order mark.
-- Keep explicit Open Graph audio evidence for enclosure URLs without a filename suffix.
+- Keep explicit Open Graph audio evidence for enclosure URLs without a filename suffix, except when it points back at an HTML page or declares a non-audio or Facebook bridge type.
 - Choose the first admissible value of repeated Open Graph and Twitter media properties.
 - Ignore unmatched `</audio>`/`</video>` close tags in constant time and close out-of-order media elements without rescanning open contexts.
 - Fall through refused page media hints (Open Graph, JSON-LD, HTML audio/video) to the next admitted hint instead of dropping the media URL.

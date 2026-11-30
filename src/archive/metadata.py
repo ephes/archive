@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.request import Request
 
 from django.utils import timezone
@@ -485,7 +485,10 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
         base_url=base_url,
     )
     if not audio_url:
-        audio_url = og_audio_url or (media_url if _looks_like_audio(media_url) else "")
+        if _is_explicit_audio_evidence(og_audio_url, meta.get("og:audio:type", ""), base_url):
+            audio_url = og_audio_url
+        elif _looks_like_audio(media_url):
+            audio_url = media_url
 
     kind_hint = _first_nonempty(
         _kind_hint_from_og_type(meta.get("og:type", "")),
@@ -802,6 +805,28 @@ def _humanize_host(url: str) -> str:
     if host.startswith("www."):
         host = host[4:]
     return host
+
+
+_NON_AUDIO_OG_AUDIO_TYPES = frozenset({"audio/vnd.facebook.bridge"})
+_HTML_PATH_SUFFIXES = (".html", ".htm")
+
+
+def _is_explicit_audio_evidence(url: str, declared_type: str, base_url: str) -> bool:
+    """Whether an admitted og:audio URL may stand in for an audio enclosure.
+
+    Some pages (WDR/ARD) point og:audio back at the HTML page itself, marked with
+    the Facebook bridge type, so such values only remain generic media hints.
+    """
+    if not url:
+        return False
+    media_type = declared_type.split(";", 1)[0].strip().lower()
+    if media_type and (
+        not media_type.startswith("audio/") or media_type in _NON_AUDIO_OG_AUDIO_TYPES
+    ):
+        return False
+    if urldefrag(url).url == urldefrag(base_url).url:
+        return False
+    return not urlparse(url).path.lower().endswith(_HTML_PATH_SUFFIXES)
 
 
 def _looks_like_audio(url: str) -> bool:

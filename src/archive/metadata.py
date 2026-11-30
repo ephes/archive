@@ -519,8 +519,12 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
 
 def _extract_jsonld_metadata(blobs: list[str], base_url: str) -> ExtractedMetadata:
     values: list[ExtractedMetadata] = []
+    remaining_nodes = MAX_JSONLD_NODES
     for blob in blobs:
-        for record in _iter_jsonld_records(blob):
+        if remaining_nodes == 0:
+            break
+        records, remaining_nodes = _admit_jsonld_blob(blob, remaining_nodes)
+        for record in records:
             values.append(_extract_from_jsonld_record(record, base_url=base_url))
 
     title = _first_nonempty(*(value.title for value in values))
@@ -544,11 +548,11 @@ def _extract_jsonld_metadata(blobs: list[str], base_url: str) -> ExtractedMetada
     )
 
 
-def _iter_jsonld_records(blob: str) -> list[dict]:
+def _admit_jsonld_blob(blob: str, remaining_nodes: int) -> tuple[list[dict], int]:
     try:
         data = json.loads(blob, object_pairs_hook=unique_json_object)
     except (ValueError, RecursionError, OverflowError):
-        return []
+        return [], remaining_nodes
 
     records: list[dict] = []
     # Validate every value, including fields consumed by recursive scalar helpers.
@@ -558,11 +562,11 @@ def _iter_jsonld_records(blob: str) -> list[dict]:
     while stack:
         value, depth, is_record = stack.pop()
         visited += 1
-        if depth > MAX_JSONLD_DEPTH or visited > MAX_JSONLD_NODES:
-            return []
+        if depth > MAX_JSONLD_DEPTH or visited > remaining_nodes:
+            return [], remaining_nodes
         if isinstance(value, (list, dict)):
-            if visited + len(stack) + len(value) > MAX_JSONLD_NODES:
-                return []
+            if visited + len(stack) + len(value) > remaining_nodes:
+                return [], remaining_nodes
             if isinstance(value, list):
                 stack.extend((item, depth + 1, is_record) for item in reversed(value))
             else:
@@ -573,7 +577,7 @@ def _iter_jsonld_records(blob: str) -> list[dict]:
                     for key, item in reversed(value.items())
                 )
 
-    return records
+    return records, remaining_nodes - visited
 
 
 def _extract_from_jsonld_record(record: dict, base_url: str) -> ExtractedMetadata:

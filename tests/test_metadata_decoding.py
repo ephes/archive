@@ -54,6 +54,34 @@ def test_jsonld_node_limit_refuses_whole_blob():
     assert extract(blob, '{"headline":"Valid"}').title == "Valid"
 
 
+def test_jsonld_page_budget_caps_extraction_and_keeps_html_fallback(monkeypatch):
+    monkeypatch.setattr(module, "MAX_JSONLD_NODES", 6)
+    extracted = []
+    extract_record = module._extract_from_jsonld_record
+
+    def count_record(record, base_url):
+        extracted.append(record)
+        return extract_record(record, base_url)
+
+    monkeypatch.setattr(module, "_extract_from_jsonld_record", count_record)
+    valid = '{"@graph":[{}]}'
+    late = '{"headline":"Over budget"}'
+    html = "<title>HTML fallback</title>" + "".join(
+        f'<script type="application/ld+json">{blob}</script>'
+        for blob in (valid, valid, *([late] * 20))
+    )
+    result = module.extract_metadata_from_html(html=html, base_url="https://example.com/page")
+    assert extracted == [{"@graph": [{}]}, {}, {"@graph": [{}]}, {}]
+    assert result.title == "HTML fallback"
+
+
+def test_jsonld_blob_exceeding_remaining_budget_does_not_hide_later_blob(monkeypatch):
+    monkeypatch.setattr(module, "MAX_JSONLD_NODES", 4)
+    result = extract('{"publisher":"First"}', '[{"headline":"Too large"}]', '{"headline":"Fits"}')
+    assert result.source == "First"
+    assert result.title == "Fits"
+
+
 def test_jsonld_depth_bound_includes_nonrecord_fields():
     nested = "[" * 80 + '"author"' + "]" * 80
     assert (
@@ -64,14 +92,11 @@ def test_jsonld_depth_bound_includes_nonrecord_fields():
 
 def test_jsonld_walk_preserves_preorder_and_exact_bounds(monkeypatch):
     monkeypatch.setattr(module, "MAX_JSONLD_DEPTH", 3)
-    monkeypatch.setattr(module, "MAX_JSONLD_NODES", 5)
     blob = '[{"@graph":[{}]},{}]'
-    assert module._iter_jsonld_records(blob) == [{"@graph": [{}]}, {}, {}]
-    monkeypatch.setattr(module, "MAX_JSONLD_NODES", 4)
-    assert module._iter_jsonld_records(blob) == []
-    monkeypatch.setattr(module, "MAX_JSONLD_NODES", 5)
+    assert module._admit_jsonld_blob(blob, 5) == ([{"@graph": [{}]}, {}, {}], 0)
+    assert module._admit_jsonld_blob(blob, 4) == ([], 4)
     monkeypatch.setattr(module, "MAX_JSONLD_DEPTH", 1)
-    assert module._iter_jsonld_records(blob) == []
+    assert module._admit_jsonld_blob(blob, 5) == ([], 5)
 
 
 @pytest.mark.parametrize(

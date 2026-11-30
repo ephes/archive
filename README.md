@@ -598,10 +598,11 @@ and the 1 MiB metadata window still apply. Parsing uses an incremental text deco
 for the declared charset and falls back to UTF-8 for unknown or unsupported charset
 declarations, including UTF-16 or UTF-32 declarations on a response without a
 byte order mark. Body media candidates are parsed within the same byte window.
-Each JSON-LD blob is limited to 10,000 values and depth 32 (root depth 0),
-including nested fields.
-Malformed JSON, decoder resource/domain errors and blobs exceeding either bound
-are ignored as a whole; other blobs and HTML metadata remain available. ARD inline
+Each page admits at most 10,000 JSON-LD values across its scripts, including nested
+fields. Each script still has a depth limit of 32 (root depth 0). Malformed JSON,
+decoder errors and scripts exceeding either limit are skipped as a whole without
+using the remaining budget. Once the budget is exhausted, parsing skips later
+JSON-LD scripts and keeps the usual HTML metadata fallbacks. ARD inline
 media URLs are decoded once as JSON strings, then restricted to HTTP(S) using the
 same relative-URL normalization as other media candidates. Malformed strings, including unpaired Unicode surrogate escapes, are skipped.
 URL/candidate deduplication uses sets while preserving first-seen order. The same

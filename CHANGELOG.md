@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Share the 10,000-value JSON-LD budget across all scripts on a page.
 - Reject short staging writes for direct media downloads and metadata prefixes.
 - Fall back to incremental UTF-8 decoding when an HTML metadata response declares an unusable charset, including UTF-16 or UTF-32 without a byte order mark.
 - Keep explicit Open Graph audio evidence for enclosure URLs without a filename suffix, except when it points back at an HTML page or declares a non-audio or Facebook bridge type.

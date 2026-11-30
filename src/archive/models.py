@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from copy import copy
+
 from django.core.files.storage import storages
 from django.db import models
+from django.db.models.functions import Coalesce
+from django.db.models.lookups import Exact
 from django.urls import reverse
 from django.utils import timezone
 
@@ -72,11 +76,33 @@ class ItemQuerySet(models.QuerySet):
 
     def bulk_update(self, objs, fields, batch_size=None):
         objs = list(objs)
+        fields = set(fields)
         if "original_url" in fields:
             for obj in objs:
                 obj.capture_url_digest = capture_url_digest(obj.original_url)
-            fields = set(fields) | {"capture_url_digest"}
+            fields.add("capture_url_digest")
+        if "is_public" in fields:
+            objs = [self._with_bulk_publication_date(obj, fields) for obj in objs]
+            fields.add("published_at")
         return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    @staticmethod
+    def _with_bulk_publication_date(obj, fields):
+        # Resolve omitted fields against the row in the same SQL write. Keep
+        # the caller's instances free of the expressions used for that write.
+        obj = copy(obj)
+        date = obj.published_at if "published_at" in fields else models.F("published_at")
+        shared = obj.shared_at if "shared_at" in fields else models.F("shared_at")
+        if hasattr(obj.is_public, "resolve_expression"):
+            date = models.Case(
+                models.When(Exact(obj.is_public, True), then=Coalesce(date, shared)),
+                default=date,
+                output_field=models.DateTimeField(),
+            )
+        elif obj.is_public:
+            date = Coalesce(date, shared)
+        obj.published_at = date
+        return obj
 
 
 class Item(models.Model):

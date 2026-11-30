@@ -95,6 +95,9 @@ and selecting pages. Tabs and Unicode whitespace follow Python’s `str.strip()`
 `Item.objects.bulk_create()` defaults the publication date of undated public
 items to their share time, just like `save()`. A conflict update writes the
 incoming publication date only if `published_at` is in `update_fields`.
+`Item.objects.bulk_update()` applies the same default when updating
+`is_public`. It keeps the stored publication date and uses the stored share
+time unless those fields are included in the update.
 
 ## Public search
 
@@ -167,9 +170,9 @@ installs this guard. Visibility continues to be checked against Item rows at que
 ## Week JSON Feed
 
 `GET /feeds/week/<YYYY-Wnn>.json` returns public (`is_public=True`) items whose `shared_at`
-timestamp falls in the requested ISO week. Served items always have a non-null `published_at`
-(the archive auto-populates `published_at = shared_at` for public items on save), so consumers
-may treat `published_at` as always present and `>= shared_at`. The response shape is:
+timestamp falls in the requested ISO week. The archive defaults a missing publication date
+to `shared_at` on save, bulk creation and bulk publication. A legacy undated row can still
+appear with `"published_at": null`. The response shape is:
 
 ```json
 {

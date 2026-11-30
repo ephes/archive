@@ -34,9 +34,8 @@ MAX_METADATA_BYTES = 1024 * 1024
 MAX_JSONLD_DEPTH = 32
 MAX_JSONLD_NODES = 10000
 _METADATA_CHUNK_SIZE = 8192
-_MEDIA_META_PROPERTIES = (
-    "og:audio",
-    "og:audio:url",
+_AUDIO_META_PROPERTIES = ("og:audio", "og:audio:url")
+_OTHER_MEDIA_META_PROPERTIES = (
     "twitter:player:stream",
     "og:video",
     "og:video:url",
@@ -122,7 +121,9 @@ class _MetadataHTMLParser(HTMLParser):
         super().__init__()
         self.title_parts: list[str] = []
         self.meta: dict[str, str] = {}
-        self.media_meta: dict[str, list[str]] = {key: [] for key in _MEDIA_META_PROPERTIES}
+        self.media_meta: dict[str, list[str]] = {
+            key: [] for key in (*_AUDIO_META_PROPERTIES, *_OTHER_MEDIA_META_PROPERTIES)
+        }
         self.jsonld_blobs: list[str] = []
         self.media_candidates: list[ExtractedMediaCandidate] = []
         self._seen_media_candidates: set[ExtractedMediaCandidate] = set()
@@ -425,8 +426,12 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
     )
     if original_published_at is None:
         original_published_at = jsonld_metadata.original_published_at
-    media_url = _first_admitted_url(
-        *(value for key in _MEDIA_META_PROPERTIES for value in parser.media_meta[key]),
+    og_audio_url = _first_admitted_url(
+        *(value for key in _AUDIO_META_PROPERTIES for value in parser.media_meta[key]),
+        base_url=base_url,
+    )
+    media_url = og_audio_url or _first_admitted_url(
+        *(value for key in _OTHER_MEDIA_META_PROPERTIES for value in parser.media_meta[key]),
         jsonld_metadata.media_url,
         *(
             candidate.url
@@ -444,8 +449,8 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
         ),
         base_url=base_url,
     )
-    if not audio_url and media_url and _looks_like_audio(media_url):
-        audio_url = media_url
+    if not audio_url:
+        audio_url = og_audio_url or (media_url if _looks_like_audio(media_url) else "")
 
     kind_hint = _first_nonempty(
         _kind_hint_from_og_type(meta.get("og:type", "")),

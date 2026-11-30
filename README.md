@@ -1100,6 +1100,9 @@ Current first-slice behavior:
   then a media-looking `url`), so a refused hint falls through to the next admitted one instead of
   hiding it. Repeated OG and Twitter media properties use the first admissible value in document
   order within each property's priority. Text metadata still uses the first nonempty value per property.
+- when JSON-LD and body audio candidates supply no audio URL, an admitted `og:audio` or
+  `og:audio:url` supplies explicit audio evidence even without a filename suffix. Generic
+  media hints still need an audio suffix for this fallback. Downloads still validate the media response.
 - generic page-media extraction now also parses HTML `<audio>` / `<source>` and `<video>` / `<source>`
   (a `<source>` belongs to the innermost open `<audio>`/`<video>`; a close tag ends the innermost open
   element of its own tag, even out of order, and an unmatched close tag is ignored in constant time)

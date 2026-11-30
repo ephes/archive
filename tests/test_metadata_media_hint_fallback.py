@@ -57,6 +57,27 @@ def test_media_property_priority_precedes_document_order() -> None:
     assert result.media_url == "https://example.com/preferred.mp3"
 
 
+@pytest.mark.parametrize(
+    "prop,expected_audio_url",
+    [
+        ("og:audio", "https://example.com/download?id=123"),
+        ("og:audio:url", "https://example.com/download?id=123"),
+        ("twitter:player:stream", ""),
+        ("og:video", ""),
+    ],
+)
+def test_extensionless_media_keeps_explicit_audio_evidence(prop, expected_audio_url) -> None:
+    html = f"""
+    <meta property="{prop}" content="{REFUSED}">
+    <meta property="{prop}" content="/download?id=123">
+    """
+
+    result = extract_metadata_from_html(html, base_url=BASE_URL)
+
+    assert result.media_url == "https://example.com/download?id=123"
+    assert result.audio_url == expected_audio_url
+
+
 def test_refused_jsonld_hint_falls_through_to_the_next_admitted_field() -> None:
     html = f"""
     <html><head>

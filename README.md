@@ -60,8 +60,10 @@ Public endpoints:
   with the opened object's own length. S3 readers use object length metadata without
   loading or spooling the object for HEAD and conditional 304 responses. The S3
   adapter closes the lazy storage wrapper after initializing the range reader
-  or if initialization fails. The range reader retains the S3 object for later
-  reads. Metadata errors retain precedence if closing the wrapper also fails. For readers
+  or if initialization fails. The range reader closes the response body as soon
+  as it delivers the object's last byte. A body-close error preserves the bytes
+  read, and seeking back allows a fresh ETag-conditional range request.
+  Metadata errors retain precedence if closing the wrapper also fails. For readers
   that spool an S3 object with a known recorded size, full and range GETs compare
   the downloaded copy's length, since that download is not pinned to the opened metadata. There a
   failed download answers a `no-store` 502 and logs the fixed

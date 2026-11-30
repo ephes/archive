@@ -805,8 +805,9 @@ def _open_archived_file(path: str, *, label: str):
 class S3RangeReader(io.RawIOBase):
     """Seekable, read-only view of an S3 object that never buffers the whole object.
 
-    Each read continues one open ``GetObject`` stream from the current position;
-    a seek elsewhere closes it and the next read starts a new ranged request.
+    Each read continues one open ``GetObject`` stream from the current position.
+    Reading the last byte or seeking elsewhere closes the stream. A later read
+    before the end starts a new ranged request.
     ``size`` is the object length from the ``HeadObject`` made when it was opened.
     Every ranged request uses that object's ETag (``IfMatch``). The response must
     echo the ETag and return the requested ``Content-Range`` before any bytes
@@ -881,6 +882,8 @@ class S3RangeReader(io.RawIOBase):
             self._close_body()
             raise
         self._position += count
+        if self._position == self.size:
+            self._close_body()
         return count
 
     def close(self) -> None:

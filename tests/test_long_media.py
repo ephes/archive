@@ -190,6 +190,40 @@ def test_s3_range_reader_seek_opens_a_new_range_and_never_reads_past_the_end():
         reader.seek(-1)
 
 
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_s3_range_reader_retires_body_at_last_byte_before_later_seek(monkeypatch, close_fails):
+    obj = _FakeS3Object(b"abc")
+    close_calls = []
+    with S3RangeReader(obj) as reader:
+        assert reader.read(2) == b"ab"
+        first_body = obj.bodies[0]
+        close = first_body.close
+
+        def close_body():
+            close_calls.append(True)
+            if close_fails:
+                raise OSError("close failed")
+            close()
+
+        monkeypatch.setattr(first_body, "close", close_body)
+        assert reader.read(1) == b"c"
+        assert close_calls == [True]
+        assert reader.tell() == 3
+        assert not reader.closed
+        assert reader.read(1) == b""
+        assert obj.ranges == ["bytes=0-"]
+
+        assert reader.seek(1) == 1
+        assert reader.read(2) == b"bc"
+        assert obj.calls == [
+            {"Range": "bytes=0-", "IfMatch": obj.e_tag},
+            {"Range": "bytes=1-", "IfMatch": obj.e_tag},
+        ]
+        assert obj.bodies[1].closed
+
+    assert close_calls == [True]
+
+
 @pytest.mark.parametrize("error", [OSError, RuntimeError])
 def test_s3_range_reader_discards_a_body_that_advances_before_raising(monkeypatch, error):
     obj = _FakeS3Object(PAYLOAD)

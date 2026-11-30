@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Close the S3 range response body after the final byte while keeping the reader seekable.
 - Share the 10,000-value JSON-LD budget across all scripts on a page.
 - Reject short staging writes for direct media downloads and metadata prefixes.
 - Fall back to incremental UTF-8 decoding when an HTML metadata response declares an unusable charset, including UTF-16 or UTF-32 without a byte order mark.

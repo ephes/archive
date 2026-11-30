@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Set the publication date for undated public captures inserted with bulk creation.
+
 - Preserve acknowledged archive media deletions in failure receipts and avoid repeating a confirmed article-audio deletion during compensation.
 - Count confirmed reservation absence after a release transaction error as a release, and request manual verification only when the writer cannot verify the state.
 - Run orphan sweep inventory and deletion checks on the media writer and refuse deletion with split Item and reservation writers.

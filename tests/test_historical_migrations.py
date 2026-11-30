@@ -44,8 +44,10 @@ now = datetime(2026, 11, 1, tzinfo=UTC)
 rows = [Item(original_url=f"https://example.test/recent/{n}", title=f"Synthetic {n}",
              published_at=now, is_public=n != 58) for n in range(63)]
 rows[59].title = "   "
-rows[60].published_at = None
 Item.objects.bulk_create(rows)
+# Represent a legacy undated public row independently of today's insert defaults.
+rows[60].published_at = None
+Item.objects.filter(pk=rows[60].pk).update(published_at=None)
 expected = [row.pk for row in reversed(rows)
             if row.is_public and row.published_at is not None and row.title.strip()][:50]
 

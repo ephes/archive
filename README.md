@@ -92,6 +92,10 @@ permanently redirects to its canonical feed URL before any feed item lookup.
 The general RSS feed excludes empty and whitespace-only titles before counting
 and selecting pages. Tabs and Unicode whitespace follow Python’s `str.strip()`.
 
+`Item.objects.bulk_create()` defaults the publication date of undated public
+items to their share time, just like `save()`. A conflict update writes the
+incoming publication date only if `published_at` is in `update_fields`.
+
 ## Public search
 
 `/search/?q=<terms>&page=<n>` returns 20 public results per page. SQLite counts matches

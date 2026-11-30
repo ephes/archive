@@ -57,6 +57,8 @@ class ItemQuerySet(models.QuerySet):
         objs = list(objs)
         for obj in objs:
             obj.capture_url_digest = capture_url_digest(obj.original_url)
+            if obj.is_public and obj.published_at is None:
+                obj.published_at = obj.shared_at
         if update_fields is not None and "original_url" in update_fields:
             update_fields = set(update_fields) | {"capture_url_digest"}
         return super().bulk_create(

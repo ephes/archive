@@ -128,7 +128,7 @@ def _cleanup_retired_source_media(paths: tuple[str, ...], *, using: str) -> None
         logger.warning("Retired source media cleanup failed; retry the orphan sweep.")
 
 
-def retire_item_archive_media(
+def reset_item_archive_for_source_change(
     *,
     item: Item,
     update_fields: list[str] | None = None,
@@ -136,6 +136,7 @@ def retire_item_archive_media(
     stale_paths = tuple(
         path for path in (item.archived_audio_path, item.archived_video_path) if path
     )
+    pending_fields = update_fields if update_fields is not None else []
     _set_fields_if_changed(
         item=item,
         values={
@@ -146,8 +147,9 @@ def retire_item_archive_media(
             "archived_video_content_type": "",
             "archived_video_size_bytes": 0,
         },
-        update_fields=update_fields if update_fields is not None else [],
+        update_fields=pending_fields,
     )
+    _normalize_media_archive_status_for_kind(item=item, update_fields=pending_fields)
     return stale_paths
 
 
@@ -1473,7 +1475,7 @@ def request_item_reprocess(item: Item, *, using: str | None = None) -> Item:
         if (item.has_archived_audio or item.has_archived_video) and not _supports_media_archive(
             item
         ):
-            paths = retire_item_archive_media(item=item, update_fields=update_fields)
+            paths = reset_item_archive_for_source_change(item=item, update_fields=update_fields)
             schedule_retired_source_media_cleanup(item, paths)
         prepare_item_for_enrichment(item)
         update_fields.extend(

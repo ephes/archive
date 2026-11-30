@@ -1349,11 +1349,12 @@ storage; no network or archive data is used.
 
 ## Media publication and orphan recovery
 
-When an audio URL edit in item admin changes the source selected for archival,
+When an audio URL or media URL edit in item admin changes the source selected for archival,
 the item drops the old archived media and resets its archival retry state.
 The replacement queues immediately if it is archivable. Manual notes are
 preserved. Late worker results for the previous source are discarded and
 retired objects are checked for remaining references after the edit commits.
+Edits that leave the selected source unchanged preserve completed archived media.
 
 Video-to-MP3 extraction passes the archive byte ceiling to FFmpeg (`-fs`) and
 checks the output during execution and before upload. Output at or above the

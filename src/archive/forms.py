@@ -11,7 +11,7 @@ from archive.models import EnrichmentStatus, Item
 from archive.services import (
     apply_operator_kind_override,
     normalize_item_kind_dependent_statuses,
-    retire_item_archive_media,
+    reset_item_archive_for_source_change,
     schedule_retired_source_media_cleanup,
 )
 
@@ -84,14 +84,14 @@ class ItemForm(ModelForm):
             apply_operator_kind_override(item=item, kind=item.kind)
         source_changed = (
             not is_new
-            and "audio_url" in self.changed_data
+            and bool({"audio_url", "media_url"}.intersection(self.changed_data))
             and archive_media_source(item) != self._initial_media_source
         )
         if source_changed:
-            retired_paths = retire_item_archive_media(item=item)
+            retired_paths = reset_item_archive_for_source_change(item=item)
             if retired_paths:
                 self.retired_archive_media_paths = retired_paths
-        if is_new or source_changed:
+        if is_new:
             normalize_item_kind_dependent_statuses(item=item)
 
         if commit:

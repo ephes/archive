@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -12,10 +13,12 @@ from django.core.files.storage import storages
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from archive.media_archival import ArchivedAudio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import (
+    claim_pending_item,
     enrich_item_media_archive,
     enrich_item_summaries,
     enrich_item_transcript,
@@ -145,6 +148,7 @@ from django.db import connections, transaction
 from django.test import Client
 from django.test.utils import setup_test_environment
 from django.urls import reverse
+from django.utils import timezone
 from django.utils import timezone
 from archive.models import Item, ItemKind, EnrichmentStatus
 from archive.services import request_item_reprocess
@@ -380,11 +384,7 @@ def test_admin_revision_is_not_an_edit_in_history(client, editor_user):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_admin_replacing_audio_retires_archived_enclosure(client, editor_user, settings, tmp_path):
-    settings.STORAGES["archive_media"] = {
-        "BACKEND": "django.core.files.storage.FileSystemStorage",
-        "OPTIONS": {"location": tmp_path},
-    }
+def test_admin_replacing_audio_retires_archived_enclosure(client, editor_user):
     storage = storages["archive_media"]
     old_path = storage.save("archive/old.mp3", ContentFile(b"old audio"))
     item = Item.objects.create(
@@ -446,3 +446,94 @@ def test_admin_replacing_audio_fences_late_worker_result(client, editor_user, mo
     assert item.audio_url == data["audio_url"]
     assert item.archived_audio_path == ""
     assert discarded == ["archive/late.mp3"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_replacing_video_resets_retry_and_fences_old_result(client, editor_user, monkeypatch):
+    storage = storages["archive_media"]
+    shared_path = storage.save("archive/shared.mp4", ContentFile(b"old video"))
+    item = Item.objects.create(
+        original_url="https://example.test/video",
+        media_url="https://example.test/old.mp4",
+        kind=ItemKind.VIDEO,
+        enrichment_status=EnrichmentStatus.COMPLETE,
+        summary_status=EnrichmentStatus.COMPLETE,
+        transcript_status=EnrichmentStatus.COMPLETE,
+        media_archive_status=EnrichmentStatus.PROCESSING,
+        archived_video_path=shared_path,
+        archived_video_content_type="video/mp4",
+        archived_video_size_bytes=9,
+    )
+    Item.objects.create(
+        original_url="https://example.test/shared",
+        archived_video_path=shared_path,
+        enrichment_status=EnrichmentStatus.COMPLETE,
+        summary_status=EnrichmentStatus.COMPLETE,
+        transcript_status=EnrichmentStatus.COMPLETE,
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+
+    def finish_old_download(**kwargs):
+        # The old lease was recovered and put in backoff while its worker was running.
+        Item.objects.filter(pk=item.pk).update(
+            media_archive_status=EnrichmentStatus.FAILED,
+            media_archive_error="Old source failed",
+            media_archive_retry_count=1,
+            media_archive_retry_at=timezone.now() + timedelta(hours=1),
+            processing_started_at=None,
+        )
+        assert claim_pending_item() is None
+        data = admin_data(client.get(url))
+        data["media_url"] = "https://example.test/replacement.mp4"
+        assert client.post(url, data).status_code == 302
+        late_path = storage.save("archive/late.mp3", ContentFile(b"late result"))
+        return ArchivedAudio(late_path, "audio/mpeg", 11)
+
+    monkeypatch.setattr("archive.services.archive_item_audio", finish_old_download)
+    assert enrich_item_media_archive(item)
+    item.refresh_from_db()
+    assert item.media_url == "https://example.test/replacement.mp4"
+    assert item.media_archive_status == EnrichmentStatus.PENDING
+    assert (
+        item.media_archive_error,
+        item.media_archive_retry_count,
+        item.media_archive_retry_at,
+    ) == ("", 0, None)
+    assert (
+        item.archived_video_path,
+        item.archived_video_content_type,
+        item.archived_video_size_bytes,
+    ) == ("", "", 0)
+    assert not item.has_archived_audio
+    assert storage.exists(shared_path)
+    assert not storage.exists("archive/late.mp3")
+
+    claimed = claim_pending_item()
+    assert claimed is not None
+    assert claimed.pk == item.pk
+    assert claimed.media_archive_status == EnrichmentStatus.PROCESSING
+
+
+@pytest.mark.django_db
+def test_admin_video_url_edit_preserves_archive_when_audio_remains_selected(client, editor_user):
+    item = Item.objects.create(
+        original_url="https://example.test/video",
+        audio_url="https://example.test/selected.mp3",
+        media_url="https://example.test/old.mp4",
+        kind=ItemKind.VIDEO,
+        archived_audio_path="archive/selected.mp3",
+        archived_audio_content_type="audio/mpeg",
+        archived_audio_size_bytes=9,
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["media_url"] = "https://example.test/replacement.mp4"
+    assert client.post(url, data).status_code == 302
+
+    item.refresh_from_db()
+    assert item.media_url == data["media_url"]
+    assert item.media_archive_status == EnrichmentStatus.COMPLETE
+    assert item.archived_audio_path == "archive/selected.mp3"
+    assert item.archived_audio_size_bytes == 9

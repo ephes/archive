@@ -596,7 +596,8 @@ including DNS, connection, redirects and HTML body reads. A guarded downloader
 subprocess is killed and reaped on expiry; public-address validation, DNS pinning
 and the 1 MiB metadata window still apply. Parsing uses an incremental text decoder
 for the declared charset and falls back to UTF-8 for unknown or unsupported charset
-declarations. Body media candidates are parsed within the same byte window.
+declarations, including UTF-16 or UTF-32 declarations on a response without a
+byte order mark. Body media candidates are parsed within the same byte window.
 Each JSON-LD blob is limited to 10,000 values and depth 32 (root depth 0),
 including nested fields.
 Malformed JSON, decoder resource/domain errors and blobs exceeding either bound

@@ -356,13 +356,7 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     structural ``</head>`` is seen, preserving the hard size cap for pages whose
     head section is not reachable within the limit.
     """
-    try:
-        # bytes.decode accepts only text encodings and skips validation on empty input.
-        b"\0".decode(charset, errors="replace")
-        dec = codecs.getincrementaldecoder(charset)(errors="replace")
-    except (LookupError, ValueError):
-        dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
-
+    decoder = _FallbackIncrementalDecoder(charset)
     parser = _MetadataHTMLParser()
     total = 0
 
@@ -372,22 +366,61 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
         if not chunk:
             break
         total += len(chunk)
-        parser.feed(dec.decode(chunk))
+        parser.feed(decoder.decode(chunk))
     else:
         # The while condition became False: max_bytes reached without EOF.
         # HTMLParser can still hold already-read bytes in its buffer (it defers
         # scanning large <script> bodies, such as YouTube's ytcfg block), so
         # finish parsing what was read before deciding whether </head> fell
         # inside the window.
-        parser.feed(dec.decode(b"", final=True))
+        parser.feed(decoder.decode(b"", final=True))
         parser.close()
         if not parser.head_closed:
             raise MetadataExtractionError("Metadata response exceeded 1 MiB limit")
         return parser
 
-    parser.feed(dec.decode(b"", final=True))
+    parser.feed(decoder.decode(b"", final=True))
     parser.close()
     return parser
+
+
+class _FallbackIncrementalDecoder:
+    """Incremental decoder for a declared charset with a UTF-8 fallback.
+
+    Unknown or non-text codecs fall back to UTF-8 up front. Some text codecs
+    (``utf-16``/``utf-32`` without a BOM) still raise ``UnicodeError`` from the
+    stream itself even with ``errors="replace"``. In that case decoding restarts
+    with UTF-8 from the bytes that have not yet produced text, so the parser never
+    sees partial output from the rejected codec.
+    """
+
+    def __init__(self, charset: str) -> None:
+        try:
+            # bytes.decode accepts only text encodings and skips validation on empty input.
+            b"\0".decode(charset, errors="replace")
+            self._decoder = codecs.getincrementaldecoder(charset)(errors="replace")
+            self._fallen_back = False
+        except (LookupError, ValueError):
+            self._decoder = self._utf8()
+            self._fallen_back = True
+        self._undecoded = b""
+
+    @staticmethod
+    def _utf8() -> codecs.IncrementalDecoder:
+        return codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        if self._fallen_back:
+            return self._decoder.decode(data, final=final)
+        try:
+            text = self._decoder.decode(data, final=final)
+        except UnicodeError:
+            self._decoder = self._utf8()
+            self._fallen_back = True
+            data, self._undecoded = self._undecoded + data, b""
+            return self._decoder.decode(data, final=final)
+        self._undecoded = b"" if text else self._undecoded + data
+        return text
 
 
 def extract_metadata_from_html(html: str, base_url: str) -> ExtractedMetadata:

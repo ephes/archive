@@ -504,7 +504,19 @@ def test_extract_metadata_from_url_captures_body_media_past_head_close(monkeypat
 
 
 @pytest.mark.parametrize(
-    "charset", ["utf-8", "base64", "rot_13", "x-unknown", "idna", "undefined", "utf-8\0"]
+    "charset",
+    [
+        "utf-8",
+        "base64",
+        "rot_13",
+        "x-unknown",
+        "idna",
+        "undefined",
+        "utf-8\0",
+        # Text codecs that reject a stream without a BOM even with errors="replace".
+        "utf-16",
+        "utf-32",
+    ],
 )
 def test_extract_metadata_from_url_handles_multibyte_char_split_across_chunk_boundary(
     monkeypatch, charset
@@ -547,6 +559,23 @@ def test_extract_metadata_from_url_handles_multibyte_char_split_across_chunk_bou
     assert "€" in metadata.title
     assert "5.99" in metadata.title
     assert "\ufffd" not in metadata.title
+
+
+@pytest.mark.parametrize("charset", ["utf-16", "utf-32"])
+def test_extract_metadata_from_url_keeps_declared_utf16_and_utf32_with_bom(
+    monkeypatch, charset
+) -> None:
+    html = '<html><head><meta property="og:title" content="Preis 5 €"></head></html>'.encode(
+        charset
+    )
+    monkeypatch.setattr(
+        "archive.metadata._open_metadata_url",
+        lambda request, timeout: _FakeHTTPResponse(html, charset=charset),
+    )
+
+    metadata = extract_metadata_from_url("https://example.com/bom-title")
+
+    assert metadata.title == "Preis 5 €"
 
 
 @pytest.mark.django_db

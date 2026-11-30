@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
 from django.core.management.base import BaseCommand, CommandError, OutputWrapper
+from django.db import router
 from django.utils import timezone
 
 from archive.media_storage import (
@@ -16,6 +17,7 @@ from archive.media_storage import (
     iter_archive_media_object_names,
     iter_archive_media_reference_paths,
 )
+from archive.models import Item, PendingArchiveMediaUpload
 
 
 class Command(BaseCommand):
@@ -39,6 +41,9 @@ class Command(BaseCommand):
         if min_age < 0:
             raise CommandError("--min-age-seconds must be non-negative (zero disables age grace)")
         delete_mode = options["delete"]
+        using = router.db_for_write(Item)
+        if delete_mode and using != router.db_for_write(PendingArchiveMediaUpload):
+            raise CommandError("Item and upload reservation writers must use the same database")
         mode_label = "delete" if delete_mode else "dry-run"
         orphaned_count = deleted_count = failed_count = 0
         too_young_count = unknown_age_count = 0
@@ -67,7 +72,7 @@ class Command(BaseCommand):
                 inventory.execute("CREATE TABLE refs (name TEXT PRIMARY KEY) WITHOUT ROWID")
                 inventory.executemany(
                     "INSERT OR IGNORE INTO refs VALUES (?)",
-                    ((name,) for name in iter_archive_media_reference_paths()),
+                    ((name,) for name in iter_archive_media_reference_paths(using=using)),
                 )
                 referenced_count = inventory.execute("SELECT COUNT(*) FROM refs").fetchone()[0]
                 inventory.execute("CREATE TABLE objects (name TEXT PRIMARY KEY) WITHOUT ROWID")
@@ -102,7 +107,9 @@ class Command(BaseCommand):
                         continue
                     # Recheck reservations and references in the final transaction.
                     try:
-                        delete_unreferenced_archive_media_paths((path,), on_deleted=count_delete)
+                        delete_unreferenced_archive_media_paths(
+                            (path,), using=using, on_deleted=count_delete
+                        )
                     except (OSError, BotoCoreError, ClientError):
                         # Supported filesystem/S3 storage failures are independent.
                         # Database and programming errors must still abort the run.

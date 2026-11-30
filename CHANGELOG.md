@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run orphan sweep inventory and deletion checks on the media writer and refuse deletion with split Item and reservation writers.
 - Close the S3 range response body after the final byte while keeping the reader seekable.
 - Share the 10,000-value JSON-LD budget across all scripts on a page.
 - Reject short staging writes for direct media downloads and metadata prefixes.

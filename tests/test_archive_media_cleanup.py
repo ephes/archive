@@ -6,9 +6,11 @@ import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import transaction
+from django.utils import timezone
 
-from archive.models import Item
+from archive.models import EnrichmentStatus, Item, PendingArchiveMediaUpload
 
 
 @pytest.fixture(autouse=True)
@@ -163,6 +165,83 @@ def test_cleanup_archive_media_orphans_delete_removes_only_orphans() -> None:
     assert storages["archive_media"].exists(orphaned_path) is False
 
     _delete_archive_media(referenced_audio_path, referenced_video_path)
+
+
+@pytest.mark.django_db(databases=["default", "secondary"], transaction=True)
+def test_orphan_sweep_uses_media_writer_for_inventory_and_delete(settings, monkeypatch):
+    from archive.management.commands import cleanup_archive_media_orphans as command
+
+    class MediaRouter:
+        def db_for_read(self, model, **hints):
+            return "default"
+
+        def db_for_write(self, model, **hints):
+            if model in (Item, PendingArchiveMediaUpload):
+                return "secondary"
+            return None
+
+    settings.DATABASE_ROUTERS = [MediaRouter()]
+    published = "items/published/source.mp3"
+    reserved = "items/upload/source.mp3"
+    published_later = "items/later/source.mp3"
+    orphan = "items/orphan/source.mp3"
+    for path in (published, reserved, published_later, orphan):
+        _save_archive_media(path)
+    attempt = timezone.now()
+    item = Item.objects.using("secondary").create(
+        original_url="https://example.test/published",
+        archived_audio_path=published,
+        is_public=True,
+        media_archive_status=EnrichmentStatus.PROCESSING,
+        processing_started_at=attempt,
+    )
+    PendingArchiveMediaUpload.objects.using("secondary").create(
+        prefix="items/upload/", owner_item_id=item.pk, owner_attempt=attempt
+    )
+
+    dry_run = StringIO()
+    call_command("cleanup_archive_media_orphans", stdout=dry_run)
+
+    original_listing = command.iter_archive_media_object_names
+
+    def list_after_publication():
+        Item.objects.using("secondary").filter(pk=item.pk).update(
+            archived_video_path=published_later
+        )
+        yield from original_listing()
+
+    monkeypatch.setattr(command, "iter_archive_media_object_names", list_after_publication)
+    applied = StringIO()
+    call_command(
+        "cleanup_archive_media_orphans", "--delete", "--min-age-seconds", "0", stdout=applied
+    )
+
+    storage = storages["archive_media"]
+    assert all(storage.exists(path) for path in (published, reserved, published_later))
+    assert not storage.exists(orphan)
+    for output in (dry_run.getvalue(), applied.getvalue()):
+        assert f"ORPHAN {published}" not in output
+        assert f"ORPHAN {published_later}" in output
+        assert "referenced=1 objects=4 orphaned=3" in output
+    assert "deleted=0 mode=dry-run" in dry_run.getvalue()
+    assert "deleted=1 mode=delete" in applied.getvalue()
+
+
+def test_orphan_sweep_refuses_split_writers_before_inventory(settings, monkeypatch):
+    from archive.management.commands import cleanup_archive_media_orphans as command
+
+    class SplitRouter:
+        def db_for_write(self, model, **hints):
+            return "secondary" if model is PendingArchiveMediaUpload else None
+
+    settings.DATABASE_ROUTERS = [SplitRouter()]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("inventory started with split writers")
+
+    monkeypatch.setattr(command, "iter_archive_media_reference_paths", unexpected)
+    with pytest.raises(CommandError, match="same database"):
+        call_command("cleanup_archive_media_orphans", "--delete", stdout=StringIO())
 
 
 @pytest.mark.django_db(transaction=True)

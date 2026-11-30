@@ -1441,7 +1441,10 @@ with a bounded diagnostic; an unavailable child subtree also aborts before delet
 Summary reference counts include distinct nonblank paths across all three media fields,
 even when their objects are missing. Orphan cleanup treats this listing only as candidates:
 for each candidate it checks the reservation first and the item references second,
-inside one transaction, and deletes only when both are absent. `--min-age-seconds`
+inside one transaction, and deletes only when both are absent. Both modes read
+the reference inventory from the Item writer. Delete mode uses that same database
+for the final checks and refuses to start if upload reservations have a different
+writer. `--min-age-seconds`
 adds an age grace (default 3600); negative values are rejected before any work,
 and zero explicitly disables age grace while retaining reservations and reference
 checks. With grace enabled, unknown or unusable modification times (including naive

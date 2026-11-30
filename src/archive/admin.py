@@ -15,6 +15,7 @@ from archive.services import (
     ReprocessItemDisappeared,
     describe_item_downstream_normalization,
     request_item_reprocess,
+    schedule_retired_source_media_cleanup,
 )
 
 REPROCESS_PAGE_SIZE = 200
@@ -84,6 +85,10 @@ class ItemAdmin(admin.ModelAdmin):
         "transcript_job_submitted_at",
         "transcript_poll_at",
     )
+
+    def save_model(self, request, obj, form, change) -> None:
+        super().save_model(request, obj, form, change)
+        schedule_retired_source_media_cleanup(obj, form.retired_archive_media_paths)
 
     @admin.display(description="Podcast feed")
     def podcast_feed_status(self, obj: Item) -> str:

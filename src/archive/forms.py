@@ -6,8 +6,14 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.forms import CharField, HiddenInput, ModelForm, Textarea
 
+from archive.media_archival import archive_media_source
 from archive.models import EnrichmentStatus, Item
-from archive.services import apply_operator_kind_override, normalize_item_kind_dependent_statuses
+from archive.services import (
+    apply_operator_kind_override,
+    normalize_item_kind_dependent_statuses,
+    retire_item_archive_media,
+    schedule_retired_source_media_cleanup,
+)
 
 
 class ArchiveAuthenticationForm(AuthenticationForm):
@@ -29,6 +35,12 @@ class ArchiveAuthenticationForm(AuthenticationForm):
 
 
 class ItemForm(ModelForm):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # ModelForm validation applies cleaned fields to the instance in place.
+        self._initial_media_source = archive_media_source(self.instance)
+        self.retired_archive_media_paths: tuple[str, ...] = ()
+
     class Meta:
         model = Item
         fields = (
@@ -70,11 +82,21 @@ class ItemForm(ModelForm):
             item.transcript_error = ""
         if "kind" in self.changed_data:
             apply_operator_kind_override(item=item, kind=item.kind)
-        if is_new or "kind" in self.changed_data or "audio_url" in self.changed_data:
+        source_changed = (
+            not is_new
+            and "audio_url" in self.changed_data
+            and archive_media_source(item) != self._initial_media_source
+        )
+        if source_changed:
+            retired_paths = retire_item_archive_media(item=item)
+            if retired_paths:
+                self.retired_archive_media_paths = retired_paths
+        if is_new or source_changed:
             normalize_item_kind_dependent_statuses(item=item)
 
         if commit:
             item.save()
+            schedule_retired_source_media_cleanup(item, self.retired_archive_media_paths)
             self.save_m2m()
         return item
 

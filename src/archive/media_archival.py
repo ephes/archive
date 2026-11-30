@@ -100,25 +100,28 @@ class ArchivedAudio:
     source_size_bytes: int = 0
 
 
+def archive_media_source(item: Item) -> tuple[str | None, str | None]:
+    """Return the chosen source in its audio or video slot."""
+    audio_url, video_url = resolve_media_sources_for_item(item)
+    if audio_url is not None:
+        return audio_url, None
+    return None, video_url
+
+
 def can_archive_audio(item: Item) -> bool:
-    return (
-        _select_audio_archive_source_url(item) is not None
-        or _select_video_archive_source_url(item) is not None
-    )
+    return any(archive_media_source(item))
 
 
 def uses_supported_video_page_source(item: Item) -> bool:
     """Whether archival would download audio from a YouTube page through yt-dlp."""
-    audio_source_url, video_source_url = resolve_media_sources_for_item(item)
-    if audio_source_url is not None or video_source_url is None:
-        return False
-    return _looks_like_supported_video_page_url(video_source_url)
+    _, video_source_url = archive_media_source(item)
+    return video_source_url is not None and _looks_like_supported_video_page_url(video_source_url)
 
 
 def archive_item_audio(item: Item, timeout: int = 300) -> ArchivedAudio:
     deadline = monotonic() + timeout
     limit = settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES
-    audio_source_url = _select_audio_archive_source_url(item)
+    audio_source_url, video_source_url = archive_media_source(item)
     if audio_source_url is not None:
         # One temporary file (uploaded to storage directly) and one stored copy.
         with temp_space_admission(
@@ -128,7 +131,6 @@ def archive_item_audio(item: Item, timeout: int = 300) -> ArchivedAudio:
         ):
             return _archive_direct_audio(item=item, source_url=audio_source_url, deadline=deadline)
 
-    video_source_url = _select_video_archive_source_url(item)
     if video_source_url is not None:
         # Two temporary files: the downloaded source and the extracted audio (a
         # YouTube page: the download and its MP3 conversion). A direct video
@@ -960,16 +962,6 @@ class _BoundedFile(io.RawIOBase):
             view[filled : filled + len(data)] = data
             filled += len(data)
         return filled
-
-
-def _select_audio_archive_source_url(item: Item) -> str | None:
-    audio_source_url, _ = resolve_media_sources_for_item(item)
-    return audio_source_url
-
-
-def _select_video_archive_source_url(item: Item) -> str | None:
-    _, video_source_url = resolve_media_sources_for_item(item)
-    return video_source_url
 
 
 def _looks_like_audio_url(url: str) -> bool:

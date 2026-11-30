@@ -7,12 +7,20 @@ from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import Permission
+from django.core.files.base import ContentFile
+from django.core.files.storage import storages
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
+from archive.media_archival import ArchivedAudio
 from archive.models import EnrichmentStatus, Item, ItemKind
-from archive.services import enrich_item_summaries, enrich_item_transcript, request_item_reprocess
+from archive.services import (
+    enrich_item_media_archive,
+    enrich_item_summaries,
+    enrich_item_transcript,
+    request_item_reprocess,
+)
 from archive.summaries import GeneratedSummary
 
 
@@ -131,10 +139,13 @@ import django
 django.setup()
 from django.core.management import call_command
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
+from django.core.files.storage import storages
 from django.db import connections, transaction
 from django.test import Client
 from django.test.utils import setup_test_environment
 from django.urls import reverse
+from django.utils import timezone
 from archive.models import Item, ItemKind, EnrichmentStatus
 from archive.services import request_item_reprocess
 setup_test_environment()
@@ -366,3 +377,72 @@ def test_admin_revision_is_not_an_edit_in_history(client, editor_user):
     ]
     assert client.post(url, admin_data(client.get(url))).status_code == 302
     assert json.loads(LogEntry.objects.latest("id").change_message) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_replacing_audio_retires_archived_enclosure(client, editor_user, settings, tmp_path):
+    settings.STORAGES["archive_media"] = {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {"location": tmp_path},
+    }
+    storage = storages["archive_media"]
+    old_path = storage.save("archive/old.mp3", ContentFile(b"old audio"))
+    item = Item.objects.create(
+        original_url="https://example.test/episode",
+        audio_url="https://example.test/old.mp3",
+        kind=ItemKind.PODCAST_EPISODE,
+        archived_audio_path=old_path,
+        archived_audio_content_type="audio/mpeg",
+        archived_audio_size_bytes=9,
+        media_archive_status=EnrichmentStatus.PROCESSING,
+        notes="Operator notes",
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["audio_url"] = "https://example.test/replacement.mp3"
+    assert client.post(url, data).status_code == 302
+
+    # A worker with the old archived snapshot must not mark the replacement complete.
+    assert enrich_item_media_archive(item)
+    item.refresh_from_db()
+    assert item.media_archive_status == EnrichmentStatus.PENDING
+    assert (
+        item.archived_audio_path,
+        item.archived_audio_content_type,
+        item.archived_audio_size_bytes,
+    ) == ("", "", 0)
+    assert item.notes == "Operator notes"
+    assert client.get(reverse("archive:item-archived-audio", args=[item.pk])).status_code == 404
+    assert not storage.exists(old_path)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admin_replacing_audio_fences_late_worker_result(client, editor_user, monkeypatch):
+    item = Item.objects.create(
+        original_url="https://example.test/episode",
+        audio_url="https://example.test/old.mp3",
+        kind=ItemKind.PODCAST_EPISODE,
+        media_archive_status=EnrichmentStatus.PROCESSING,
+    )
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["audio_url"] = "https://example.test/replacement.mp3"
+    discarded = []
+
+    def finish_old_download(**kwargs):
+        assert client.post(url, data).status_code == 302
+        return ArchivedAudio("archive/late.mp3", "audio/mpeg", 23)
+
+    monkeypatch.setattr("archive.services.archive_item_audio", finish_old_download)
+    monkeypatch.setattr(
+        "archive.services.delete_unreferenced_archive_media_paths",
+        lambda paths, **kwargs: discarded.extend(filter(None, paths)),
+    )
+    assert enrich_item_media_archive(item)
+    item.refresh_from_db()
+    assert item.media_archive_status == EnrichmentStatus.PENDING
+    assert item.audio_url == data["audio_url"]
+    assert item.archived_audio_path == ""
+    assert discarded == ["archive/late.mp3"]

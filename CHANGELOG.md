@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retire stale archive enclosures and reset archival when an admin audio edit changes the selected source.
+
 - Set the publication date for undated public captures inserted with bulk creation.
 - Fill missing publication dates when publishing captures through bulk update.
 

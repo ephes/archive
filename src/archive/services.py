@@ -119,47 +119,44 @@ def infer_kind(url: str, explicit_kind: str = "", audio_url: str = "") -> str:
     return classify_infer_kind(url=url, explicit_kind=explicit_kind, audio_url=audio_url)
 
 
-def _cleanup_after_kind_change(paths: tuple[str, ...], *, using: str) -> None:
+def _cleanup_retired_source_media(paths: tuple[str, ...], *, using: str) -> None:
     try:
         delete_unreferenced_archive_media_paths(paths, using=using)
     except Exception:
         # The row change has committed; retain objects for reference-safe recovery.
         # Never log storage exceptions or paths, which may contain private data.
-        logger.warning("Archive media cleanup failed after kind change; retry the orphan sweep.")
+        logger.warning("Retired source media cleanup failed; retry the orphan sweep.")
 
 
-def _clear_stale_archive_media(
+def retire_item_archive_media(
     *,
     item: Item,
     update_fields: list[str] | None = None,
-) -> None:
-    stale_paths = item_archive_media_paths(item)
-    if not stale_paths:
+) -> tuple[str, ...]:
+    stale_paths = tuple(
+        path for path in (item.archived_audio_path, item.archived_video_path) if path
+    )
+    _set_fields_if_changed(
+        item=item,
+        values={
+            "archived_audio_path": "",
+            "archived_audio_content_type": "",
+            "archived_audio_size_bytes": 0,
+            "archived_video_path": "",
+            "archived_video_content_type": "",
+            "archived_video_size_bytes": 0,
+        },
+        update_fields=update_fields if update_fields is not None else [],
+    )
+    return stale_paths
+
+
+def schedule_retired_source_media_cleanup(item: Item, paths: tuple[str, ...]) -> None:
+    if not paths:
         return
-
-    item.archived_audio_path = ""
-    item.archived_audio_content_type = ""
-    item.archived_audio_size_bytes = 0
-    item.archived_video_path = ""
-    item.archived_video_content_type = ""
-    item.archived_video_size_bytes = 0
-
-    if update_fields is not None:
-        update_fields.extend(
-            [
-                "archived_audio_path",
-                "archived_audio_content_type",
-                "archived_audio_size_bytes",
-                "archived_video_path",
-                "archived_video_content_type",
-                "archived_video_size_bytes",
-            ]
-        )
-
-    using = item._state.db or "default"
-
+    using = item._state.db or router.db_for_write(Item, instance=item)
     transaction.on_commit(
-        partial(_cleanup_after_kind_change, stale_paths, using=using),
+        partial(_cleanup_retired_source_media, paths, using=using),
         using=using,
     )
 
@@ -580,50 +577,6 @@ def _mark_transcript_pending(item: Item, pending: TranscriptionPending, *, expec
 
 def enrich_item_media_archive(item: Item, timeout: int = 300) -> bool:
     using = item._state.db or router.db_for_write(Item, instance=item)
-    if item.has_archived_audio:
-        if (
-            item.media_archive_status != EnrichmentStatus.COMPLETE
-            or item.media_archive_error
-            or item.media_archive_retry_count
-            or item.media_archive_retry_at is not None
-        ):
-            item.media_archive_status = EnrichmentStatus.COMPLETE
-            item.media_archive_error = ""
-            item.media_archive_retry_count = 0
-            item.media_archive_retry_at = None
-            item.save(
-                using=using,
-                update_fields=[
-                    "media_archive_status",
-                    "media_archive_error",
-                    "media_archive_retry_count",
-                    "media_archive_retry_at",
-                ],
-            )
-        return True
-
-    if not _supports_media_archive(item):
-        if (
-            item.media_archive_status != EnrichmentStatus.COMPLETE
-            or item.media_archive_error
-            or item.media_archive_retry_count
-            or item.media_archive_retry_at is not None
-        ):
-            item.media_archive_status = EnrichmentStatus.COMPLETE
-            item.media_archive_error = ""
-            item.media_archive_retry_count = 0
-            item.media_archive_retry_at = None
-            item.save(
-                using=using,
-                update_fields=[
-                    "media_archive_status",
-                    "media_archive_error",
-                    "media_archive_retry_count",
-                    "media_archive_retry_at",
-                ],
-            )
-        return True
-
     captured = _item_state(
         item,
         (
@@ -638,6 +591,16 @@ def enrich_item_media_archive(item: Item, timeout: int = 300) -> bool:
             "processing_started_at",
         ),
     )
+    if item.has_archived_audio or not _supports_media_archive(item):
+        with transaction.atomic(using=using):
+            item.refresh_from_db(from_queryset=Item.objects.using(using).select_for_update())
+            if _current_result(item, "media_archive", captured):
+                update_fields: list[str] = []
+                _normalize_media_archive_status_for_kind(item=item, update_fields=update_fields)
+                if update_fields:
+                    item.save(using=using, update_fields=update_fields)
+        return True
+
     health_step = media_archive_step(item)
     try:
         archived_audio = archive_item_audio(item=item, timeout=timeout)
@@ -1510,7 +1473,8 @@ def request_item_reprocess(item: Item, *, using: str | None = None) -> Item:
         if (item.has_archived_audio or item.has_archived_video) and not _supports_media_archive(
             item
         ):
-            _clear_stale_archive_media(item=item, update_fields=update_fields)
+            paths = retire_item_archive_media(item=item, update_fields=update_fields)
+            schedule_retired_source_media_cleanup(item, paths)
         prepare_item_for_enrichment(item)
         update_fields.extend(
             [

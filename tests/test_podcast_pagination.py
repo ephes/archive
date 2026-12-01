@@ -61,7 +61,7 @@ def podcast_corpus(db):
         item = Item.objects.create(**fields)
         if "published_at" in variant:
             # Public save fills this in; model a legacy unpublished row explicitly.
-            Item.objects.filter(pk=item.pk).update(published_at=None)
+            QuerySet(model=Item).filter(pk=item.pk).update(published_at=None)
             item.published_at = None
         items.append(item)
     ordered = sorted(items, key=lambda item: (item.shared_at, item.pk), reverse=True)
@@ -191,7 +191,9 @@ def test_podcast_rechecks_selected_items_after_policy_scan(client, monkeypatch, 
     def iterator(queryset, chunk_size=None):
         yield from original_iterator(queryset, chunk_size=chunk_size)
         # Simulate an operator edit between the policy scan and page hydration.
-        edits.append(Item.objects.filter(pk=changed.pk).update(**edit))
+        # Simulate a legacy writer for the null date, which current writes normalize.
+        items = QuerySet(model=Item) if "published_at" in edit else Item.objects.all()
+        edits.append(items.filter(pk=changed.pk).update(**edit))
 
     monkeypatch.setattr(QuerySet, "iterator", iterator)
     response = client.get(reverse("archive:podcast-feed"))

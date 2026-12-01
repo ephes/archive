@@ -101,9 +101,10 @@ default for undated items). Use `bulk_update()` to publish existing rows
 while preserving their stored dates.
 Queryset `update()` and `bulk_update()` apply the publication default when
 `is_public` is set to true, including when a visibility expression evaluates
-to true. They use the stored publication date and share time for omitted fields.
-An explicit publication date takes precedence. If the selected date is null,
-the selected share time becomes the publication date on public rows.
+to true. Writes of `published_at` without `is_public` use the row's stored
+visibility. Omitted dates and share times use their stored values. An explicit
+non-null publication date takes precedence. Clearing the date on a public row
+sets it to the selected share time, while private rows can keep a null date.
 
 ## Public search
 

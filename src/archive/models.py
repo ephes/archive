@@ -47,6 +47,8 @@ class ItemQuerySet(models.QuerySet):
                 raise ValueError("URL expression updates require a matching capture_url_digest")
         # Django also calls update() with CASE expressions for bulk_update().
         visibility = kwargs.get("is_public")
+        if "is_public" not in kwargs and "published_at" in kwargs:
+            visibility = models.F("is_public")
         is_expression = hasattr(visibility, "resolve_expression")
         if visibility is True or is_expression:
             date = kwargs.get("published_at", models.F("published_at"))

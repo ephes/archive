@@ -239,3 +239,43 @@ def test_queryset_publish_from_visibility_expression():
     assert published.published_at == published.shared_at
     assert not hidden.is_public
     assert hidden.published_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bulk", [False, True])
+def test_date_only_clear_uses_stored_visibility(client, bulk):
+    shared_at = timezone.now()
+    explicit_date = shared_at - timedelta(days=1)
+    public, private = Item.objects.bulk_create(
+        [
+            Item(
+                original_url=f"https://example.test/date-only/{label}",
+                title=f"Synthetic date-only {label}",
+                short_summary="Synthetic summary.",
+                archived_audio_path=f"items/{label}.mp3",
+                shared_at=shared_at,
+                published_at=explicit_date,
+                is_public=is_public,
+            )
+            for label, is_public in [("public", True), ("private", False)]
+        ]
+    )
+    if bulk:
+        # Only the stored visibility and share time are relevant to this write.
+        for item in (public, private):
+            item.is_public = not item.is_public
+            item.shared_at += timedelta(days=2)
+            item.published_at = None
+        assert Item.objects.bulk_update([public, private], ["published_at"]) == 2
+    else:
+        assert Item.objects.filter(pk__in=[public.pk, private.pk]).update(published_at=None) == 2
+
+    public.refresh_from_db()
+    private.refresh_from_db()
+    assert public.published_at == shared_at
+    assert private.published_at is None
+    for url in ("/feeds/rss.xml", "/feeds/podcast.xml"):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert b"Synthetic date-only public" in response.content
+        assert b"Synthetic date-only private" not in response.content

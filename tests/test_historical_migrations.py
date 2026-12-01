@@ -47,7 +47,9 @@ rows[59].title = "   "
 Item.objects.bulk_create(rows)
 # Represent a legacy undated public row independently of today's insert defaults.
 rows[60].published_at = None
-Item.objects.filter(pk=rows[60].pk).update(published_at=None)
+executor.loader.project_state(pre).apps.get_model("archive", "Item").objects.filter(
+    pk=rows[60].pk
+).update(published_at=None)
 expected = [row.pk for row in reversed(rows)
             if row.is_public and row.published_at is not None and row.title.strip()][:50]
 

@@ -106,6 +106,14 @@ visibility. Omitted dates and share times use their stored values. An explicit
 non-null publication date takes precedence. Clearing the date on a public row
 sets it to the selected share time, while private rows can keep a null date.
 
+Migration `0025_backfill_publication_dates` restores missing publication dates
+on existing public captures from their share time, making them eligible for
+the RSS and podcast feeds when they meet the other feed rules. It checks up to
+500 captures per batch and commits each batch separately. If interrupted, rerun
+the usual `just migrate` command. The migration only fills dates still missing
+on public rows, leaving private captures and explicit dates untouched. Rolling
+back the migration leaves the dates it already filled in place.
+
 ## Public search
 
 `/search/?q=<terms>&page=<n>` returns 20 public results per page. SQLite counts matches

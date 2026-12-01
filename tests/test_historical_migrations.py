@@ -37,7 +37,7 @@ from archive.views import _public_feed_items
 
 pre = [("archive", "0022_item_transcript_job")]
 executor = MigrationExecutor(connection)
-latest = executor.loader.graph.leaf_nodes("archive")
+indexed = [("archive", "0023_item_archive_public_feed_order")]
 executor.migrate(pre)
 now = datetime(2026, 11, 1, tzinfo=UTC)
 # Deliberately tie publication times, with ineligible rows among the newest ids.
@@ -82,7 +82,7 @@ for start, stop in ((0, 1000), (1000, 10000)):
     total = _public_feed_items().count()
     baseline_plan, baseline_work = selection()
     assert "USE TEMP B-TREE FOR ORDER BY" in baseline_plan, baseline_plan
-    MigrationExecutor(connection).migrate(latest)
+    MigrationExecutor(connection).migrate(indexed)
     plan, work = selection()
     assert "archive_public_feed_order" in plan, plan
     assert "USE TEMP B-TREE" not in plan, plan
@@ -93,7 +93,7 @@ for start, stop in ((0, 1000), (1000, 10000)):
     assert selection()[0] == baseline_plan
     assert _public_feed_items().count() == total
 assert indexed_work[1] <= indexed_work[0] * 1.1, indexed_work
-MigrationExecutor(connection).migrate(latest)
+MigrationExecutor(connection).migrate(indexed)
 # Adding/removing the index must leave the populated FTS installation working.
 with connection.cursor() as cursor:
     cursor.execute("SELECT count(*) FROM archive_item_fts WHERE archive_item_fts MATCH 'Synthetic'")
@@ -661,4 +661,94 @@ assert legacy.notes == "Saved legacy notes"
 active.refresh_from_db()
 assert active.enrichment_status == Status.PROCESSING
 assert active.processing_started_at == now
+''')
+
+
+def test_publication_date_backfill_resumes_after_partial_upgrade(tmp_path):
+    run_journey(tmp_path, r'''
+from datetime import UTC, datetime, timedelta
+
+import django
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import Client
+
+django.setup()
+previous = [("archive", "0024_item_archive_public_week_order")]
+executor = MigrationExecutor(connection)
+executor.migrate(previous)
+Item = executor.loader.project_state(previous).apps.get_model("archive", "Item")
+shared_at = datetime(2026, 11, 1, tzinfo=UTC)
+explicit_date = shared_at - timedelta(days=1)
+
+def item(slug, **fields):
+    return Item(
+        original_url=f"https://example.test/backfill/{slug}",
+        title=f"Synthetic {slug} backfill",
+        shared_at=shared_at,
+        short_summary="Synthetic summary.",
+        archived_audio_path="items/synthetic.mp3",
+        **fields,
+    )
+
+first, *_, second, private, dated = Item.objects.bulk_create([
+    item("first"),
+    # Put the two eligible rows on opposite sides of the migration's batch boundary.
+    *(item(f"filler-{i}", is_public=False) for i in range(499)),
+    item("second"),
+    item("private", is_public=False),
+    item("dated", published_at=explicit_date),
+])
+
+def check_feeds(*, repaired):
+    for url in ("/feeds/rss.xml", "/feeds/podcast.xml"):
+        response = Client().get(url)
+        assert response.status_code == 200
+        assert (b"Synthetic first backfill" in response.content) == repaired
+        assert (b"Synthetic second backfill" in response.content) == repaired
+        assert b"Synthetic private backfill" not in response.content
+        assert b"Synthetic dated backfill" in response.content
+
+check_feeds(repaired=False)
+
+class InterruptedUpgrade(Exception):
+    pass
+
+updates = 0
+
+def interrupt_second_batch(execute, sql, params, many, context):
+    global updates
+    if sql.startswith('UPDATE "archive_item" '):
+        updates += 1
+        if updates == 2:
+            raise InterruptedUpgrade
+    return execute(sql, params, many, context)
+
+executor = MigrationExecutor(connection)
+repaired = [("archive", "0025_backfill_publication_dates")]
+try:
+    with connection.execute_wrapper(interrupt_second_batch):
+        executor.migrate(repaired)
+except InterruptedUpgrade:
+    pass
+
+first.refresh_from_db()
+second.refresh_from_db()
+assert first.published_at == shared_at
+assert updates == 2
+assert second.published_at is None
+
+# Change the share time after the first commit so a duplicated repair is observable.
+Item.objects.filter(pk=first.pk).update(shared_at=shared_at + timedelta(hours=1))
+MigrationExecutor(connection).migrate(repaired)
+check_feeds(repaired=True)
+MigrationExecutor(connection).migrate(previous)
+MigrationExecutor(connection).migrate(repaired)
+for row, expected in (
+    (first, shared_at), (second, shared_at), (private, None), (dated, explicit_date),
+):
+    row.refresh_from_db()
+    assert row.published_at == expected
+check_feeds(repaired=True)
+connection.close()
 ''')

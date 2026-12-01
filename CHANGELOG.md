@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restore missing dates on existing public captures in resumable migration batches.
 - Keep public captures in feeds when queryset or bulk updates clear only their publication date.
 - Report the search rebuild's commit status when closing its cursor fails.
 - Fill missing publication dates when queryset updates make captures public.

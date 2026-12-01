@@ -1,3 +1,4 @@
+from contextlib import contextmanager, nullcontext
 from io import StringIO
 from unittest.mock import Mock
 
@@ -174,3 +175,59 @@ def test_success_count_and_item_preservation(count, label):
     call_command("rebuild_search_index", stdout=stdout, no_color=True)
     assert stdout.getvalue() == f"Rebuilt Archive search index for {count} {label}.\n"
     assert item_rows() == before
+
+
+@contextmanager
+def failing_search_cursor_close(monkeypatch):
+    cursor = connection.cursor()
+    close = cursor.close
+
+    def close_then_fail():
+        close()
+        raise OSError("synthetic cursor close failure")
+
+    with monkeypatch.context() as patch:
+        close_mock = Mock(side_effect=close_then_fail)
+        patch.setattr(cursor, "close", close_mock, raising=False)
+        patch.setattr(connection, "cursor", Mock(side_effect=[cursor]))
+        yield
+    close_mock.assert_called_once_with()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "caller_transaction, status",
+    [(False, "Rebuild committed"), (True, "Rebuild pending caller commit")],
+)
+def test_rebuild_reports_outcome_when_cursor_close_fails(
+    client, monkeypatch, caller_transaction, status
+):
+    item = Item.objects.create(original_url="https://example.test/item", title="Repairmarker")
+    stdout = StringIO()
+    with transaction.atomic() if caller_transaction else nullcontext():
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO archive_item_fts(archive_item_fts) VALUES ('delete-all')")
+        assert public_results(client, "Repairmarker") == []
+
+        with failing_search_cursor_close(monkeypatch):
+            with pytest.raises(CommandError, match=rf"{status}.*[Cc]ursor close failed"):
+                call_command("rebuild_search_index", stdout=stdout, no_color=True)
+        assert public_results(client, "Repairmarker") == [item.pk]
+
+    assert stdout.getvalue() == ""
+    assert connection.get_autocommit()
+    assert public_results(client, "Repairmarker") == [item.pk]
+
+
+def test_rebuild_sql_failure_takes_precedence_over_cursor_close_error(monkeypatch):
+    stdout = StringIO()
+
+    def fail_rebuild(execute, sql, params, many, context):
+        if "INSERT INTO archive_item_fts" in sql:
+            raise OperationalError("synthetic rebuild failure")
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(fail_rebuild), failing_search_cursor_close(monkeypatch):
+        with pytest.raises(OperationalError, match="synthetic rebuild failure"):
+            call_command("rebuild_search_index", stdout=stdout, no_color=True)
+    assert stdout.getvalue() == ""

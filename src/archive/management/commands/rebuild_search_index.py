@@ -13,7 +13,9 @@ class Command(BaseCommand):
         if connection.vendor != "sqlite":
             raise CommandError("rebuild_search_index currently supports SQLite only.")
 
-        with connection.cursor() as cursor:
+        cursor = connection.cursor()
+        status = None
+        try:
             cursor.execute(
                 """
                 SELECT name
@@ -25,8 +27,19 @@ class Command(BaseCommand):
                 raise CommandError("archive_item_fts does not exist. Run migrations first.")
 
             cursor.execute("INSERT INTO archive_item_fts(archive_item_fts) VALUES ('rebuild')")
+            status = (
+                "Rebuild committed."
+                if connection.get_autocommit()
+                else "Rebuild pending caller commit."
+            )
+        finally:
+            try:
+                cursor.close()
+            except Exception as exc:
+                # A failed table check or rebuild remains the primary error.
+                if status is not None:
+                    raise CommandError(f"{status} Cursor close failed.") from exc
 
-        committed = connection.get_autocommit()
         item_count = Item.objects.count()
         item_label = "item" if item_count == 1 else "items"
         receipt = f"Rebuilt Archive search index for {item_count} {item_label}."
@@ -34,5 +47,4 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(receipt))
             self.stdout.flush()
         except (OSError, ValueError) as exc:
-            status = "Rebuild committed." if committed else "Rebuild pending caller commit."
             raise CommandError(f"{receipt} {status} Receipt output failed.") from exc

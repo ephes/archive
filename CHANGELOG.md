@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report the search rebuild's commit status when closing its cursor fails.
 - Fill missing publication dates when queryset updates make captures public.
 - Require an explicit publication date field when bulk upserts update capture visibility.
 

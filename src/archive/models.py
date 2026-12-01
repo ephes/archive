@@ -58,6 +58,13 @@ class ItemQuerySet(models.QuerySet):
         update_fields=None,
         unique_fields=None,
     ):
+        if update_conflicts and update_fields is not None:
+            update_fields = set(update_fields)
+            if "is_public" in update_fields and "published_at" not in update_fields:
+                raise ValueError(
+                    "Conflict updates of is_public require published_at in update_fields. "
+                    "Use bulk_update() to preserve stored publication dates."
+                )
         objs = list(objs)
         for obj in objs:
             obj.capture_url_digest = capture_url_digest(obj.original_url)

@@ -95,6 +95,10 @@ and selecting pages. Tabs and Unicode whitespace follow Python’s `str.strip()`
 `Item.objects.bulk_create()` defaults the publication date of undated public
 items to their share time, just like `save()`. A conflict update writes the
 incoming publication date only if `published_at` is in `update_fields`.
+A bulk conflict update that includes `is_public` must also include
+`published_at`, which uses the incoming value (including the public insert
+default for undated items). Use `bulk_update()` to publish existing rows
+while preserving their stored dates.
 `Item.objects.bulk_update()` applies the same default when updating
 `is_public`. It keeps the stored publication date and uses the stored share
 time unless those fields are included in the update.

@@ -58,6 +58,49 @@ def test_bulk_create_conflict_keeps_date_outside_update_fields():
 
 
 @pytest.mark.django_db
+def test_bulk_upsert_requires_explicit_publication_date_field():
+    shared_at = timezone.now()
+    rows = Item.objects.bulk_create(
+        [
+            Item(
+                original_url=f"https://example.com/{label}",
+                is_public=is_public,
+                shared_at=shared_at,
+                published_at=date,
+            )
+            for label, is_public, date in [
+                ("undated", False, None),
+                ("scheduled", False, shared_at + timedelta(days=1)),
+                ("published", True, shared_at - timedelta(days=1)),
+            ]
+        ]
+    )
+    replacements = [Item(pk=row.pk, original_url=row.original_url) for row in rows]
+    with pytest.raises(ValueError, match=r"is_public.*published_at"):
+        Item.objects.bulk_create(
+            replacements,
+            update_conflicts=True,
+            update_fields=["is_public"],
+            unique_fields=["id"],
+        )
+
+    for row in rows:
+        stored = Item.objects.get(pk=row.pk)
+        assert (stored.is_public, stored.published_at) == (row.is_public, row.published_at)
+
+    replacements[0].published_at = shared_at
+    Item.objects.bulk_create(
+        replacements[:1],
+        update_conflicts=True,
+        update_fields=["is_public", "published_at"],
+        unique_fields=["id"],
+    )
+    rows[0].refresh_from_db()
+    assert rows[0].is_public
+    assert rows[0].published_at == shared_at
+
+
+@pytest.mark.django_db
 def test_bulk_publish_matches_save_and_preserves_dates(client):
     shared_at = timezone.now()
     existing_date = shared_at + timedelta(days=1)

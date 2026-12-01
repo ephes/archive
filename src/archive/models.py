@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from copy import copy
-
 from django.core.files.storage import storages
 from django.db import models
 from django.db.models.functions import Coalesce
@@ -47,6 +45,25 @@ class ItemQuerySet(models.QuerySet):
                 kwargs["capture_url_digest"] = capture_url_digest(kwargs["original_url"])
             elif "capture_url_digest" not in kwargs:
                 raise ValueError("URL expression updates require a matching capture_url_digest")
+        # Django also calls update() with CASE expressions for bulk_update().
+        visibility = kwargs.get("is_public")
+        is_expression = hasattr(visibility, "resolve_expression")
+        if visibility is True or is_expression:
+            date = kwargs.get("published_at", models.F("published_at"))
+            shared = kwargs.get("shared_at", models.F("shared_at"))
+            date_field = self.model._meta.get_field("published_at")
+            if not hasattr(date, "resolve_expression"):
+                date = models.Value(date, output_field=date_field)
+            if not hasattr(shared, "resolve_expression"):
+                shared = models.Value(shared, output_field=date_field)
+            publication_date = Coalesce(date, shared, output_field=date_field)
+            if is_expression:
+                publication_date = models.Case(
+                    models.When(Exact(visibility, True), then=publication_date),
+                    default=date,
+                    output_field=date_field,
+                )
+            kwargs["published_at"] = publication_date
         return super().update(**kwargs)
 
     def bulk_create(
@@ -88,28 +105,7 @@ class ItemQuerySet(models.QuerySet):
             for obj in objs:
                 obj.capture_url_digest = capture_url_digest(obj.original_url)
             fields.add("capture_url_digest")
-        if "is_public" in fields:
-            objs = [self._with_bulk_publication_date(obj, fields) for obj in objs]
-            fields.add("published_at")
         return super().bulk_update(objs, fields, batch_size=batch_size)
-
-    @staticmethod
-    def _with_bulk_publication_date(obj, fields):
-        # Resolve omitted fields against the row in the same SQL write. Keep
-        # the caller's instances free of the expressions used for that write.
-        obj = copy(obj)
-        date = obj.published_at if "published_at" in fields else models.F("published_at")
-        shared = obj.shared_at if "shared_at" in fields else models.F("shared_at")
-        if hasattr(obj.is_public, "resolve_expression"):
-            date = models.Case(
-                models.When(Exact(obj.is_public, True), then=Coalesce(date, shared)),
-                default=date,
-                output_field=models.DateTimeField(),
-            )
-        elif obj.is_public:
-            date = Coalesce(date, shared)
-        obj.published_at = date
-        return obj
 
 
 class Item(models.Model):

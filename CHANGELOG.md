@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fill missing publication dates when queryset updates make captures public.
 - Require an explicit publication date field when bulk upserts update capture visibility.
 
 - Retire stale archive enclosures and reset archival when an admin edit of the original URL, kind or audio URL changes the selected source.

@@ -99,9 +99,11 @@ A bulk conflict update that includes `is_public` must also include
 `published_at`, which uses the incoming value (including the public insert
 default for undated items). Use `bulk_update()` to publish existing rows
 while preserving their stored dates.
-`Item.objects.bulk_update()` applies the same default when updating
-`is_public`. It keeps the stored publication date and uses the stored share
-time unless those fields are included in the update.
+Queryset `update()` and `bulk_update()` apply the publication default when
+`is_public` is set to true, including when a visibility expression evaluates
+to true. They use the stored publication date and share time for omitted fields.
+An explicit publication date takes precedence. If the selected date is null,
+the selected share time becomes the publication date on public rows.
 
 ## Public search
 

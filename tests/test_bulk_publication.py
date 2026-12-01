@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 import pytest
+from django.db.models import Case, When
 from django.utils import timezone
 
 from archive.models import Item
@@ -165,3 +166,76 @@ def test_bulk_publish_with_explicit_date_fields():
     Item.objects.bulk_update([item], ["is_public", "published_at"])
     item.refresh_from_db()
     assert item.published_at == explicit_date
+
+
+@pytest.mark.django_db
+def test_queryset_publish_preserves_stored_dates_and_restores_feed_eligibility(client):
+    shared_at = timezone.now()
+    existing_date = shared_at + timedelta(days=1)
+    undated, dated = Item.objects.bulk_create(
+        [
+            Item(
+                original_url=f"https://example.com/{slug}",
+                title=f"Queryset publication {slug}",
+                is_public=False,
+                shared_at=shared_at,
+                published_at=date,
+            )
+            for slug, date in [("undated", None), ("scheduled", existing_date)]
+        ]
+    )
+
+    assert Item.objects.filter(pk__in=[undated.pk, dated.pk]).update(is_public=True) == 2
+
+    undated.refresh_from_db()
+    dated.refresh_from_db()
+    assert undated.published_at == shared_at
+    assert dated.published_at == existing_date
+    feed = client.get("/feeds/rss.xml").content
+    assert feed.index(b"Queryset publication scheduled") < feed.index(
+        b"Queryset publication undated"
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("as_iso", [False, True])
+def test_queryset_publish_with_explicit_date_fields(as_iso):
+    item = Item.objects.create(original_url="https://example.com/edit", is_public=False)
+    new_share_time = item.shared_at + timedelta(days=1)
+    items = Item.objects.filter(pk=item.pk)
+
+    items.update(
+        is_public=True,
+        shared_at=new_share_time.isoformat() if as_iso else new_share_time,
+        published_at=None,
+    )
+    item.refresh_from_db()
+    assert item.published_at == new_share_time
+
+    explicit_date = new_share_time + timedelta(days=1)
+    items.update(
+        is_public=True, published_at=explicit_date.isoformat() if as_iso else explicit_date
+    )
+    item.refresh_from_db()
+    assert item.published_at == explicit_date
+
+
+@pytest.mark.django_db
+def test_queryset_publish_from_visibility_expression():
+    published, hidden = Item.objects.bulk_create(
+        [
+            Item(original_url=f"https://example.com/{slug}", is_public=False)
+            for slug in ("published", "hidden")
+        ]
+    )
+    Item.objects.filter(pk__in=[published.pk, hidden.pk]).update(
+        is_public=Case(When(pk=published.pk, then=True), default=False),
+        published_at=None,
+    )
+
+    published.refresh_from_db()
+    hidden.refresh_from_db()
+    assert published.is_public
+    assert published.published_at == published.shared_at
+    assert not hidden.is_public
+    assert hidden.published_at is None

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Check reprocessing ranges and the cumulative 10,000 unique-id limit before
+  expanding each range or accessing the database, preserving sorted/deduplicated selections.
+- Reject unrepresentable staggered retry schedules before requeuing or holding
+  any items, including during dry runs; retain per-item concurrency checks.
+
 - Restore missing dates on existing public captures in resumable migration batches.
 - Keep public captures in feeds when queryset or bulk updates clear only their publication date.
 - Report the search rebuild's commit status when closing its cursor fails.

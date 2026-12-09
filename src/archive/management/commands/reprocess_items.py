@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from itertools import count, islice
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -13,6 +14,7 @@ from archive.services import summary_generation_needed
 from archive.transcriptions import can_transcribe_item
 
 STEPS = ("summary", "media_archive", "transcript", "article_audio")
+MAX_SELECTED_ITEMS = 10_000
 HOLD_ARTICLE_AUDIO_ERROR = (
     "Held by reprocess_items --hold-article-audio; "
     "release with reprocess_items --only article_audio"
@@ -30,7 +32,7 @@ IN_FLIGHT = Q(
 
 
 def parse_item_ids(tokens: list[str]) -> list[int]:
-    """Parse ``318`` / ``152-176`` tokens into sorted, unique item ids."""
+    """Parse ``318`` / ``152-176`` into at most 10,000 sorted, unique item ids."""
     ids: set[int] = set()
     for token in tokens:
         for part in token.split(","):
@@ -45,6 +47,21 @@ def parse_item_ids(tokens: list[str]) -> list[int]:
                 raise CommandError(f"Invalid item id or range: {part!r}") from exc
             if start < 1 or end < start:
                 raise CommandError(f"Invalid item id or range: {part!r}")
+            range_size = end - start + 1
+            if range_size > MAX_SELECTED_ITEMS:
+                raise CommandError(f"--ids selects more than {MAX_SELECTED_ITEMS:,} unique items.")
+            if len(ids) + range_size > MAX_SELECTED_ITEMS:
+                # Only near the cap: count already selected ids in the range, iterating
+                # over the smaller side (both are bounded by the cap).
+                if range_size <= len(ids):
+                    candidates = islice(count(start), range_size)
+                    overlap = sum(item_id in ids for item_id in candidates)
+                else:
+                    overlap = sum(start <= item_id <= end for item_id in ids)
+                if len(ids) + range_size - overlap > MAX_SELECTED_ITEMS:
+                    raise CommandError(
+                        f"--ids selects more than {MAX_SELECTED_ITEMS:,} unique items."
+                    )
             ids.update(range(start, end + 1))
     if not ids:
         raise CommandError("No item ids given.")
@@ -62,7 +79,9 @@ class Command(BaseCommand):
             "--ids",
             nargs="+",
             required=True,
-            help="Item ids and inclusive ranges, e.g. --ids 318 152-176.",
+            help=(
+                "Item ids and inclusive ranges, e.g. --ids 318 152-176; at most 10,000 unique ids."
+            ),
         )
         parser.add_argument(
             "--only",
@@ -132,6 +151,19 @@ class Command(BaseCommand):
         item_ids = parse_item_ids(options["ids"])
         items = Item.objects.in_bulk(item_ids)
         now = timezone.now()
+        skip_reasons = {
+            item_id: _skip_reason(item, step, regenerate=regenerate)
+            for item_id, item in items.items()
+        }
+        eligible_count = sum(not reason for reason in skip_reasons.values())
+        try:
+            # With nonnegative staggering, the last prospective retry bounds all
+            # earlier ones. Concurrent skips can only shorten this schedule.
+            now + timedelta(seconds=stagger * max(eligible_count - 1, 0))
+        except OverflowError as exc:
+            raise CommandError(
+                "--stagger puts the retry schedule outside the datetime range."
+            ) from exc
         prefix = "[dry-run] " if dry_run else ""
         queued = skipped = held = 0
         last_item_id: int | None = None
@@ -161,7 +193,7 @@ class Command(BaseCommand):
                 skipped += 1
                 write_receipt(f"{prefix}item {item_id}: skipped, not found")
                 continue
-            reason = _skip_reason(item, step, regenerate=regenerate)
+            reason = skip_reasons[item_id]
             if reason:
                 skipped += 1
                 write_receipt(f"{prefix}item {item_id}: skipped, {reason}")

@@ -480,7 +480,8 @@ concurrent connections per client address at the proxy if that matters.
 
 CI (`.github/workflows/ci.yml`) runs the dependency audit, `ruff check .`, `mypy`, a missing-migration check
 (`makemigrations --check --dry-run`) and the test suite on Python 3.12 (the oldest
-supported version; production runs 3.15.3) for every push and pull request. It uses the locked dependencies (`UV_FROZEN`),
+supported version; production runs 3.15.3) when started manually (`workflow_dispatch`; it does
+not run on push or pull request). It uses the locked dependencies (`UV_FROZEN`),
 read-only permissions and no secrets.
 
 ## Admin user
@@ -1609,6 +1610,11 @@ sync transcripts, upload responses and segment evidence. JSON-LD uses the same
 recursive duplicate-member refusal per script blob: all evidence from an
 ambiguous blob is ignored, while independent valid JSON-LD and HTML metadata
 remain available. Existing JSON-LD depth/node limits still apply.
+
+An upstream response that nests arrays/objects more than 256 levels deep (counting
+the root) fails through the same invalid-JSON stage error, even under the 8 MiB
+size limit. CPython 3.14.11 and 3.15 decode such documents without a
+`RecursionError`, so the limit is checked explicitly.
 
 Job and upload IDs must be nonnegative integers or 1–64 ASCII letters, digits,
 underscores or hyphens (the stored job-ID width). Only `queued`, `running`, `succeeded` and `failed` job

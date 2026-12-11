@@ -2,6 +2,7 @@
 
 import json
 import math
+from collections.abc import Iterable, Iterator
 from typing import Never, Protocol
 from urllib.error import HTTPError, URLError
 
@@ -46,19 +47,25 @@ def _parse_finite_float(literal: str) -> float:
 MAX_API_JSON_DEPTH = 256
 
 
+def _children(container: dict[object, object] | list[object]) -> Iterable[object]:
+    return container.values() if isinstance(container, dict) else container
+
+
 def _nested_too_deep(value: object, limit: int) -> bool:
-    stack = [(value, 1)]
+    """Whether arrays/objects nest deeper than ``limit``; one iterator per open level."""
+
+    if not isinstance(value, dict | list):
+        return False
+    stack: list[Iterator[object]] = [iter(_children(value))]
     while stack:
-        current, depth = stack.pop()
-        if isinstance(current, dict):
-            children = current.values()
-        elif isinstance(current, list):
-            children = current
+        for child in stack[-1]:
+            if isinstance(child, dict | list):
+                if len(stack) >= limit:
+                    return True
+                stack.append(iter(_children(child)))
+                break
         else:
-            continue
-        if depth > limit:
-            return True
-        stack.extend((child, depth + 1) for child in children)
+            stack.pop()
     return False
 
 

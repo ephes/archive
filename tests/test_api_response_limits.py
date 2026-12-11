@@ -44,6 +44,14 @@ def test_decode_api_json_rejects_deeper_nesting_on_every_interpreter(depth):
         decode_api_json(_nested(depth))
 
 
+def test_decode_api_json_finds_deep_nesting_after_wide_siblings():
+    deep = "[" * MAX_API_JSON_DEPTH + "0" + "]" * MAX_API_JSON_DEPTH
+    payload = '{"flat":[' + ",".join(["1"] * 10_000) + '],"later":[{},[],' + deep + "]}"
+    with pytest.raises(InvalidAPIJSON, match="^Invalid upstream JSON$"):
+        decode_api_json(payload)
+    assert decode_api_json('{"flat":[' + ",".join(["1"] * 10_000) + "]}")["flat"][-1] == 1
+
+
 class Response(io.BytesIO):
     def __init__(self, payload):
         super().__init__(payload)

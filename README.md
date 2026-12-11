@@ -479,8 +479,8 @@ deliberately slow readers can still occupy the server until they disconnect. Lim
 concurrent connections per client address at the proxy if that matters.
 
 CI (`.github/workflows/ci.yml`) runs the dependency audit, `ruff check .`, `mypy`, a missing-migration check
-(`makemigrations --check --dry-run`) and the test suite on Python 3.12 (the deployed
-version) for every push and pull request. It uses the locked dependencies (`UV_FROZEN`),
+(`makemigrations --check --dry-run`) and the test suite on Python 3.12 (the oldest
+supported version; production runs 3.15.3) for every push and pull request. It uses the locked dependencies (`UV_FROZEN`),
 read-only permissions and no secrets.
 
 ## Admin user

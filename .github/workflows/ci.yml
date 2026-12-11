@@ -3,7 +3,7 @@ name: CI
 # Same commands as `just check` (lint, type checks, tests) plus a missing-migration
 # check and dependency audit, run through uv directly. Test settings use SQLite,
 # filesystem storage and a fixed secret, so no secrets or services are needed.
-# Python 3.12 matches the version the archive_deploy role installs in production.
+# Python 3.12 is the oldest supported version (requires-python); production runs 3.15.3.
 
 on:
   workflow_dispatch:

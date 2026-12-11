@@ -6,7 +6,9 @@
   CPython 3.14.11 and 3.15 decode far deeper documents without a
   `RecursionError`, which the decoder relied on.
 - Production runs Python 3.15.3; the locked dependencies install from CPython
-  3.15 wheels unchanged.
+  3.15 wheels unchanged. Django 6.0.9 stays: it does not list Python 3.15 (Django 6.1.3 is the
+  first that does); the suite passes on 3.15.3, and Django sites on 5.2 and 6.0
+  run on 3.15.2 since November.
 
 - Check reprocessing ranges and the cumulative 10,000 unique-id limit before
   expanding each range or accessing the database, preserving sorted/deduplicated selections.

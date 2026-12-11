@@ -40,10 +40,32 @@ def _parse_finite_float(literal: str) -> float:
     return value
 
 
+# Deepest array/object nesting accepted from an upstream API. CPython 3.14.11
+# and 3.15 decode far deeper documents without a RecursionError, so the limit
+# is checked explicitly instead of relying on the interpreter.
+MAX_API_JSON_DEPTH = 256
+
+
+def _nested_too_deep(value: object, limit: int) -> bool:
+    stack = [(value, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, dict):
+            children = current.values()
+        elif isinstance(current, list):
+            children = current
+        else:
+            continue
+        if depth > limit:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
+
+
 def decode_api_json(payload: bytes | str):
     try:
         text = payload.decode("utf-8") if isinstance(payload, bytes) else payload
-        return json.loads(
+        value = json.loads(
             text,
             object_pairs_hook=unique_json_object,
             parse_float=_parse_finite_float,
@@ -51,6 +73,9 @@ def decode_api_json(payload: bytes | str):
         )
     except (ValueError, RecursionError):
         raise InvalidAPIJSON("Invalid upstream JSON") from None
+    if _nested_too_deep(value, MAX_API_JSON_DEPTH):
+        raise InvalidAPIJSON("Invalid upstream JSON")
+    return value
 
 
 # Exact internal diagnostics only: arbitrary exception text can contain echoed

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
+  CPython 3.14.11 and 3.15 decode far deeper documents without a
+  `RecursionError`, which the decoder relied on.
+- cffi 2.1.1, the first release with CPython 3.15 wheels: production runs
+  Python 3.15.3.
+
 - Check reprocessing ranges and the cumulative 10,000 unique-id limit before
   expanding each range or accessing the database, preserving sorted/deduplicated selections.
 - Reject unrepresentable staggered retry schedules before requeuing or holding

@@ -7,6 +7,7 @@ import pytest
 
 from archive import article_audio, summaries, transcriptions
 from archive.api_responses import (
+    MAX_API_JSON_DEPTH,
     MAX_API_RESPONSE_BYTES,
     InvalidAPIJSON,
     decode_api_json,
@@ -23,6 +24,24 @@ def test_decode_api_json_accepts_finite_exponents_near_float_limit():
 def test_decode_api_json_rejects_overflowed_exponents(payload):
     with pytest.raises(InvalidAPIJSON, match="^Invalid upstream JSON$"):
         decode_api_json(payload)
+
+
+def _nested(depth):
+    return '{"a":' + "[" * (depth - 1) + "0" + "]" * (depth - 1) + "}"
+
+
+def test_decode_api_json_accepts_nesting_up_to_the_limit():
+    value = decode_api_json(_nested(MAX_API_JSON_DEPTH))
+    for _ in range(MAX_API_JSON_DEPTH - 1):
+        value = value["a"] if isinstance(value, dict) else value[0]
+    assert value == [0]
+
+
+@pytest.mark.parametrize("depth", [MAX_API_JSON_DEPTH + 1, 100_000])
+def test_decode_api_json_rejects_deeper_nesting_on_every_interpreter(depth):
+    # CPython 3.14.11 and 3.15 decode 100,000 levels without a RecursionError.
+    with pytest.raises(InvalidAPIJSON, match="^Invalid upstream JSON$"):
+        decode_api_json(_nested(depth))
 
 
 class Response(io.BytesIO):

@@ -306,15 +306,20 @@ def _open_metadata_url(request: Request, *, timeout: float):
             raise MetadataExtractionError(
                 f"Could not fetch metadata: {str(info.get('error', 'download failed'))[:500]}"
             )
+        final_url = info.get("url")
         content_type = info.get("content_type")
         charset = info.get("charset")
-        if not isinstance(content_type, str) or not isinstance(charset, str):
+        if (
+            not isinstance(final_url, str)
+            or not isinstance(content_type, str)
+            or not isinstance(charset, str)
+        ):
             raise MetadataExtractionError("Metadata downloader returned invalid headers")
         headers = Message()
         headers.set_type(content_type)
         headers.set_param("charset", charset)
         with path.open("rb") as source:
-            yield SimpleNamespace(headers=headers, read=source.read)
+            yield SimpleNamespace(url=final_url, headers=headers, read=source.read)
 
 
 def extract_metadata_from_url(url: str, timeout: int = 15) -> ExtractedMetadata:
@@ -326,6 +331,8 @@ def extract_metadata_from_url(url: str, timeout: int = 15) -> ExtractedMetadata:
                 raise MetadataExtractionError(f"Unsupported content type: {content_type}")
             charset = response.headers.get_content_charset() or "utf-8"
             parser = _stream_head_from_response(response, charset, MAX_METADATA_BYTES)
+            # After redirects, relative links and the site name belong to the final page.
+            base_url = response.url
     except HTTPError as exc:
         raise MetadataExtractionError(f"HTTP {exc.code} while fetching metadata") from exc
     except URLError as exc:
@@ -333,7 +340,7 @@ def extract_metadata_from_url(url: str, timeout: int = 15) -> ExtractedMetadata:
     except OSError as exc:
         raise MetadataExtractionError(f"Could not fetch metadata: {exc}") from exc
 
-    return _build_metadata_from_parser(parser, base_url=url)
+    return _build_metadata_from_parser(parser, base_url=base_url)
 
 
 def _stream_head_from_response(response, charset: str, max_bytes: int) -> _MetadataHTMLParser:
@@ -603,9 +610,9 @@ def _extract_from_jsonld_record(record: dict, base_url: str) -> ExtractedMetadat
     )
 
     media_url = _first_admitted_url(
-        _string_value(record.get("contentUrl")),
-        _string_value(record.get("embedUrl")),
-        _string_value(record.get("associatedMedia")),
+        _jsonld_media_hint(record.get("contentUrl"), base_url=base_url),
+        _jsonld_media_hint(record.get("embedUrl"), base_url=base_url),
+        _jsonld_media_hint(record.get("associatedMedia"), base_url=base_url),
         record_url if _looks_like_media(record_url) else "",
         base_url=base_url,
     )
@@ -657,7 +664,26 @@ def _entity_name(value) -> str:
     return _string_value(value)
 
 
+def _jsonld_media_hint(value, base_url: str) -> str:
+    """The value's media reference; a list supplies only its first admitted audio.
+
+    Lists mix covers, clips and enclosures, so any other entry says too little
+    about the page itself.
+    """
+    if not isinstance(value, list):
+        return _string_value(value)
+    for entry in value:
+        hints = (entry.get("contentUrl"), entry.get("url")) if isinstance(entry, dict) else (entry,)
+        for hint in hints:
+            url = _normalize_url(_string_value(hint), base_url=base_url)
+            if _looks_like_audio(url):
+                return url
+    return ""
+
+
 def _string_value(value) -> str:
+    if isinstance(value, list):
+        return _first_nonempty(*(_string_value(item) for item in value))
     if isinstance(value, dict):
         return _string_value(value.get("url")) or _string_value(value.get("contentUrl"))
     if value is None:

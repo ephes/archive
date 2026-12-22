@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from archive.metadata import extract_metadata_from_html
@@ -117,3 +119,48 @@ def test_refused_first_html_video_source_falls_through_to_the_next_one() -> None
     result = extract_metadata_from_html(html, base_url=BASE_URL)
 
     assert result.media_url == "https://example.com/media/clip.mp4"
+
+
+def _jsonld_page(record: dict) -> str:
+    return f'<script type="application/ld+json">{json.dumps(record)}</script>'
+
+
+@pytest.mark.parametrize("field", ["associatedMedia", "contentUrl"])
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [{"@type": "MediaObject", "contentUrl": "/media/episode.mp3"}],
+        [{"@type": "AudioObject", "url": "/player", "contentUrl": "/media/episode.mp3"}],
+        ["/media/episode.mp3"],
+        [
+            {"@type": "ImageObject", "url": "/cover.jpg"},
+            {"@type": "MediaObject", "contentUrl": "http://[broken/first.mp3"},
+            None,
+            {"@type": "AudioObject", "contentUrl": "/media/episode.mp3"},
+            {"@type": "AudioObject", "contentUrl": "/media/later.mp3"},
+        ],
+    ],
+)
+def test_jsonld_media_list_supplies_its_first_admitted_audio(field, entries) -> None:
+    html = _jsonld_page({"@type": "PodcastEpisode", "name": "Episode", field: entries})
+
+    result = extract_metadata_from_html(html, base_url=BASE_URL)
+
+    assert result.media_url == "https://example.com/media/episode.mp3"
+    assert result.audio_url == "https://example.com/media/episode.mp3"
+
+
+def test_jsonld_media_list_without_audio_falls_through() -> None:
+    record = {
+        "@type": "NewsArticle",
+        "headline": ["Headline", "Alternative"],
+        "associatedMedia": [
+            {"@type": "ImageObject", "url": "/cover.jpg"},
+            {"@type": "VideoObject", "contentUrl": "/clip.mp4"},
+        ],
+    }
+    result = extract_metadata_from_html(_jsonld_page(record), base_url=BASE_URL)
+
+    assert result.media_url == ""
+    assert result.audio_url == ""
+    assert result.title == "Headline"

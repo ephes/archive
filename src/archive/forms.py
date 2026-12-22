@@ -15,6 +15,9 @@ from archive.services import (
     schedule_retired_source_media_cleanup,
 )
 
+# Every status request for a running job moves these, about once a minute.
+_POLL_SCHEDULE_FIELDS = frozenset({"transcript_poll_at", "article_audio_poll_at"})
+
 
 class ArchiveAuthenticationForm(AuthenticationForm):
     def __init__(self, *args, **kwargs) -> None:
@@ -103,10 +106,15 @@ class ItemAdminForm(ItemForm):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        # Cover all persisted state, including generated flags and worker leases.
+        # Cover all persisted state, including generated flags and worker leases,
+        # except the poll schedule: a running job must not block every save.
         # Admin's POST transaction starts before loading this instance; SQLite's
         # configured IMMEDIATE mode holds the write reservation through save.
-        state = [field.value_to_string(self.instance) for field in Item._meta.concrete_fields]
+        state = [
+            field.value_to_string(self.instance)
+            for field in Item._meta.concrete_fields
+            if field.name not in _POLL_SCHEDULE_FIELDS
+        ]
         digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
         self._revision = f"{self.instance.pk}:{digest}"
         if self.instance.pk:

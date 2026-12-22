@@ -839,6 +839,11 @@ window; the rest of the page is not read. Everything read within the window is p
 the limit is enforced, so pages with very large inline head scripts (YouTube watch pages close
 `<head>` about 790 KB in) still yield their `og:` metadata.
 
+After a redirect, relative links in the page resolve against the final address, and the source name
+falls back to the final host. Page fetches (metadata, summary and article-audio text) do not ask
+for compression; if a server sends gzip anyway, it is unpacked, with the 1 MiB limit applied to
+both the received and the unpacked bytes. Other content encodings are not decoded.
+
 Fetches of shared links and of the media URLs their pages announce (metadata, summary source,
 transcription media, direct media downloads) only use `http`/`https`, ignore proxy environment
 variables, follow at most five redirects, and only connect to public addresses. The hostname is
@@ -1189,8 +1194,9 @@ Current first-slice behavior:
 - media hints are normalized before one is chosen, in the usual priority order (OG/Twitter, then
   JSON-LD, then HTML elements; within a JSON-LD record `contentUrl`, `embedUrl`, `associatedMedia`,
   then a media-looking `url`), so a refused hint falls through to the next admitted one instead of
-  hiding it. Repeated OG and Twitter media properties use the first admissible value in document
-  order within each property's priority. Text metadata still uses the first nonempty value per property.
+  hiding it. When one of these JSON-LD media fields is a list, only its first admitted address
+  with an audio suffix counts. Repeated OG and Twitter media properties use the first admissible
+  value in document order within each property's priority. Text metadata still uses the first nonempty value per property.
 - when JSON-LD and body audio candidates supply no audio URL, an admitted `og:audio` or
   `og:audio:url` supplies explicit audio evidence even without a filename suffix, unless it points
   back at the page itself, has an `.html`/`.htm` path, or `og:audio:type` is not audio or is the
@@ -1303,10 +1309,12 @@ Operator workflow in Django admin:
 Admin change forms carry a signed fingerprint of the loaded item's persisted state.
 If a worker or another editor changes that state before submission, the save is refused
 and submitted values remain displayed. Copy the edits, reload the item, review the current
-content, and reapply the intended changes. Resubmitting the conflict page does not bypass
-this check or turn stale generated text into an operator override. New items and fresh
-manual overrides retain their existing behavior. Validation and save share the admin POST
-transaction and SQLite's configured IMMEDIATE write reservation.
+content, and reapply the intended changes. Only the times of the next transcript and
+article-audio status requests are left out, so an edit can be saved while a job is running;
+a request in progress, a result or a failure still counts as a change. Resubmitting the
+conflict page does not bypass this check or turn stale generated text into an operator
+override. New items and fresh manual overrides retain their existing behavior. Validation
+and save share the admin POST transaction and SQLite's configured IMMEDIATE write reservation.
 
 Reprocessing reads selected IDs in ascending order in pages of up to 200, bounded
 by the highest matching ID at the start of the action. Each page finishes reading

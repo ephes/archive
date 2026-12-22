@@ -17,6 +17,7 @@ from archive.api_responses import (
     read_api_response,
     safe_api_error,
 )
+from archive.direct_media_download import unpack_gzip
 from archive.metadata import REQUEST_HEADERS
 from archive.models import Item
 from archive.safe_fetch import open_public_url
@@ -287,7 +288,8 @@ def extract_summary_source_from_url(
             if not _is_text_source(content_type):
                 # Media and other binary bodies carry no summary text; do not download them.
                 return SummarySource()
-            payload = response.read(MAX_SUMMARY_SOURCE_BYTES + 1)
+            limit = MAX_SUMMARY_SOURCE_BYTES + 1
+            payload = unpack_gzip(response, limit).read(limit)
     except HTTPError as exc:
         raise SummaryGenerationError(
             f"{safe_api_error(exc)} while fetching summary source"

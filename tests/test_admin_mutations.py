@@ -15,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from archive.article_audio import ArticleAudioJobUpdate
 from archive.media_archival import ArchivedAudio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import (
@@ -22,9 +23,15 @@ from archive.services import (
     enrich_item_media_archive,
     enrich_item_summaries,
     enrich_item_transcript,
+    enrich_pending_items,
     request_item_reprocess,
 )
 from archive.summaries import GeneratedSummary
+from archive.transcriptions import (
+    BatchTranscriptionJob,
+    TranscriptionPending,
+    transcription_job_ref,
+)
 
 
 def admin_data(response):
@@ -79,6 +86,53 @@ def test_admin_rejects_stale_generated_content(client, editor_user, monkeypatch,
     else:
         assert item.transcript == "New transcript"
         assert item.transcript_generated
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("stage", ["transcript", "article_audio"])
+def test_admin_saves_while_a_running_job_is_polled(client, editor_user, monkeypatch, stage):
+    submitted_at = timezone.now() - timedelta(minutes=5)
+    item = Item.objects.create(
+        original_url="https://example.test/item",
+        kind=ItemKind.ARTICLE,
+        audio_url="https://example.test/episode.mp3" if stage == "transcript" else "",
+        enrichment_status=EnrichmentStatus.COMPLETE,
+        summary_status=EnrichmentStatus.COMPLETE,
+        media_archive_status=EnrichmentStatus.COMPLETE,
+        transcript_status=EnrichmentStatus.COMPLETE,
+        article_audio_status=EnrichmentStatus.COMPLETE,
+    )
+    setattr(item, f"{stage}_status", EnrichmentStatus.PENDING)
+    if stage == "transcript":
+        job = BatchTranscriptionJob("job-1", transcription_job_ref(item))
+        item.transcript_job_id = job.job_id
+        item.transcript_job_ref = job.job_ref
+        item.transcript_job_submitted_at = submitted_at
+    else:
+        item.article_audio_job_id = "job-1"
+    setattr(item, f"{stage}_poll_at", submitted_at)
+    item.save()
+    client.force_login(editor_user)
+    url = reverse("admin:archive_item_change", args=[item.pk])
+    data = admin_data(client.get(url))
+    data["title"] = "Edited during the job"
+
+    def still_running(**kwargs):
+        raise TranscriptionPending(kwargs["batch_job"])
+
+    monkeypatch.setattr("archive.services.generate_item_transcript", still_running)
+    monkeypatch.setattr(
+        "archive.services.generate_item_article_audio",
+        lambda **kwargs: ArticleAudioJobUpdate(job_id="job-1", state="running"),
+    )
+    assert enrich_pending_items() == 1
+    polled = Item.objects.values().get(pk=item.pk)
+    assert polled[f"{stage}_poll_at"] > timezone.now()
+
+    assert client.post(url, data).status_code == 302
+
+    # The save keeps the job and its next poll.
+    assert Item.objects.values().get(pk=item.pk) == polled | {"title": data["title"]}
 
 
 @pytest.mark.django_db

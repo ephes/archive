@@ -273,6 +273,8 @@ def test_extract_metadata_from_html_uses_article_tag_as_kind_hint_even_with_embe
 class _FakeHTTPResponse:
     """Minimal fake of the object returned by ``urllib.request.urlopen``."""
 
+    url = "https://example.com/page"
+
     def __init__(
         self, body: bytes, content_type: str = "text/html", charset: str = "utf-8"
     ) -> None:

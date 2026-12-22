@@ -6,7 +6,10 @@ import importlib.util
 import json
 import re
 import sys
+import zlib
+from io import BytesIO
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -19,6 +22,24 @@ def supports_metadata_content_type(content_type: str) -> bool:
     return content_type in {"text/html", "text/xml", "application/xml"} or bool(
         re.fullmatch(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*\+xml", content_type)
     )
+
+
+def unpack_gzip(response: Any, max_bytes: int) -> Any:
+    """The page response, or its unpacked prefix if the server sent gzip unasked.
+
+    Reads and unpacks at most ``max_bytes`` each. A body that is not gzip despite
+    its header is returned as it is.
+    """
+    encoding = response.headers.get("Content-Encoding", "").strip().lower()
+    if encoding not in {"gzip", "x-gzip"}:
+        return response
+    body = response.read(max_bytes)
+    if body.startswith(b"\x1f\x8b"):
+        try:
+            body = zlib.decompressobj(wbits=31).decompress(body, max_bytes)
+        except zlib.error:
+            raise OSError("Page body is not valid gzip") from None
+    return BytesIO(body)
 
 
 class _LimitExceeded(ValueError):
@@ -92,11 +113,12 @@ def main() -> int:
                 content_type = "application/octet-stream"
             if metadata_mode and not supports_metadata_content_type(content_type):
                 raise ValueError(f"Unsupported content type: {content_type}")
+            body = unpack_gzip(response, max_bytes) if metadata_mode else response
             size = 0
             with Path(options["path"]).open("wb") as output:
                 while not metadata_mode or size < max_bytes:
                     read_size = min(8192, max_bytes - size) if metadata_mode else 1024 * 1024
-                    chunk = response.read(read_size)
+                    chunk = body.read(read_size)
                     if not chunk:
                         break
                     chunk_size = len(chunk)

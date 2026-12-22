@@ -17,6 +17,14 @@
 - Limit S3 requests made while the database write lock is held to one short attempt, so hanging
   storage no longer makes captures fail with `database is locked`.
 - Refuse text, HTML, XML and JSON responses as archived audio or video.
+- Resolve relative media links, and the fallback source name, against the address a shared link
+  redirects to instead of the shared link itself.
+- Find the audio when a page's JSON-LD lists its media (`associatedMedia` as a list); this used to
+  store a broken media link. Other JSON-LD text fields given as a list use their first entry.
+- Unpack pages that a server sends as gzip without being asked; their title, summary source and
+  article-audio text used to be empty or garbled.
+- Save admin edits while a transcript or article-audio job is running; the next status request
+  time no longer counts as a change to the item.
 
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a

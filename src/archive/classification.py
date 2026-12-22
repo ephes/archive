@@ -8,7 +8,7 @@ from urllib.parse import ParseResult, parse_qs, urlparse
 
 from django.utils import timezone
 
-from archive.metadata import AUDIO_SUFFIXES, VIDEO_SUFFIXES, _normalize_url
+from archive.media_urls import AUDIO_SUFFIXES, VIDEO_SUFFIXES, normalize_media_url
 from archive.models import Item, ItemKind, PodcastFeedPolicy
 from archive.safe_fetch import BlockedFetchError, require_http_url
 
@@ -430,7 +430,7 @@ def _match_source_adapter(url: str) -> tuple[str, str]:
         episode_id = path.removeprefix("/episode/").strip("/")
         if episode_id:
             return "adapter_castro_episode", str(ItemKind.PODCAST_EPISODE)
-    if _looks_like_supported_video_page_url(url):
+    if is_supported_video_page_url(url):
         return "adapter_supported_video_page", str(ItemKind.VIDEO)
     return "", ""
 
@@ -453,7 +453,7 @@ def _parse_http_url(url: str) -> ParseResult | None:
     try:
         require_http_url(url)
         # Share extracted-media authority/control admission. No DNS or I/O.
-        if _normalize_url(url, "") != url:
+        if normalize_media_url(url, "") != url:
             return None
         return urlparse(url)
     except (BlockedFetchError, ValueError):
@@ -474,7 +474,7 @@ def _looks_like_direct_video_url(url: str) -> bool:
     return parsed is not None and parsed.path.lower().endswith(VIDEO_SUFFIXES)
 
 
-def _looks_like_supported_video_page_url(url: str) -> bool:
+def is_supported_video_page_url(url: str) -> bool:
     parsed = _parse_http_url(url)
     if parsed is None:
         return False
@@ -495,7 +495,7 @@ def _candidate_type_for_url(url: str) -> str:
         return "audio"
     if _looks_like_direct_video_url(url):
         return "video"
-    if _looks_like_supported_video_page_url(url):
+    if is_supported_video_page_url(url):
         return "page_video"
     return ""
 
@@ -563,7 +563,7 @@ def _media_candidates_from_evidence(
             continue
         if not _is_http_url(url):
             continue
-        if candidate_type == "page_video" and not _looks_like_supported_video_page_url(url):
+        if candidate_type == "page_video" and not is_supported_video_page_url(url):
             continue
         input_key = {
             "explicit_audio_url": "audio_url",

@@ -23,6 +23,11 @@ Behaviour, configuration and operations are described in the [README](../README.
    is due again and how abandoned claims are recovered is decided in `work_queue`.
 5. **The work itself**: `metadata`, `media_archival`, `transcriptions`, `summaries` and
    `article_audio` talk to other servers. They know nothing about statuses and retries.
+   - `remote_fetch` is the way to foreign pages and media files: a child process
+     (`direct_media_download`) that can be stopped at the deadline.
+   - `media_files` holds what every module with large files needs: the shared limit for
+     temporary space, reading archived files, and uploads under a reservation.
+   - `media_types` and `media_urls` hold the rules for file types and media addresses.
 6. **Reading**: `views` and `weeks` serve the pages, feeds, week JSON and audio.
 
 `media_storage` owns the reservations and the only deletion path of stored media,
@@ -36,7 +41,7 @@ Every step is complete on its own; the most valuable one comes first.
 | Step | Problem | Result | State |
 |---|---|---|---|
 | 1. Step state and queue | `services` (2100 lines, the most frequently changed module) mixed queue, step execution, status rules and calendar weeks. The rule "what does a finished or restarted step look like" existed about fifteen times with hand-kept field lists; every new retry or job field had to be added to all of them. | `step_state`, `work_queue` and `weeks`; `services` only runs steps | done |
-| 2. Media files and downloads | `media_archival` is a library for three other modules, which import its private names. Two modules start the same download child process with separate copies of its protocol. | One module per responsibility: fetching, temporary space, stored files; `media_archival` only archives | planned |
+| 2. Media files and downloads | `media_archival` is a library for three other modules, which import its private names. Two modules start the same download child process with separate copies of its protocol. | `remote_fetch`, `media_files`, `media_types` and `media_urls`; `media_archival` archives, and holds the ffmpeg conversions, also the one for transcription | done |
 | 3. Voxhelm jobs | `transcriptions` mixes choosing and loading a source with the batch-job client; `article_audio` repeats the request, error and job-envelope handling. | One client for API requests; batch transcription jobs in their own module | planned |
 | 4. Reading and API | `views` holds pages, feeds, search, public audio and the JSON API. | One module each | planned |
 

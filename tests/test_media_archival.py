@@ -8,9 +8,9 @@ import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 
+from archive.classification import is_supported_video_page_url
 from archive.media_archival import (
     MediaArchivalError,
-    _looks_like_supported_video_page_url,
     archive_item_audio,
     can_archive_audio,
     uses_supported_video_page_source,
@@ -157,7 +157,7 @@ def test_can_archive_audio_accepts_supported_youtube_page_url() -> None:
     ],
 )
 def test_supported_video_page_url_matcher_accepts_documented_youtube_shapes(url: str) -> None:
-    assert _looks_like_supported_video_page_url(url) is True
+    assert is_supported_video_page_url(url) is True
 
 
 @pytest.mark.django_db
@@ -186,7 +186,7 @@ def test_default_port_youtube_page_uses_supported_page_archival(url: str) -> Non
     ],
 )
 def test_supported_video_page_url_matcher_rejects_non_video_youtube_pages(url: str) -> None:
-    assert _looks_like_supported_video_page_url(url) is False
+    assert is_supported_video_page_url(url) is False
 
 
 @pytest.mark.django_db
@@ -221,8 +221,8 @@ def test_archive_item_audio_refuses_oversized_download_before_any_storage_write(
     )
     settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES = 6
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse([b"1234", b"5678"]),
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse([b"1234", b"5678"]),
     )
 
     with pytest.raises(MediaArchivalError, match="archive limit"):
@@ -248,8 +248,8 @@ def test_archive_item_audio_rejects_video_downloads_over_size_limit(
     )
     settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES = 6
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"1234", b"5678"],
             content_type="video/mp4",
             final_url="https://cdn.example.com/video.mp4",
@@ -277,8 +277,8 @@ def test_archive_item_audio_extracts_audio_from_direct_video_and_tracks_source(
         f"items/{item.pk}/audio/extracted.mp3",
     )
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"video-bytes-1", b"video-bytes-2"],
             content_type="video/mp4",
             final_url="https://cdn.example.com/video.mp4",
@@ -312,8 +312,8 @@ def test_archive_item_audio_prefers_video_path_for_webm_video_urls(monkeypatch) 
         f"items/{item.pk}/audio/extracted.mp3",
     )
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"video-webm"],
             content_type="video/webm",
             final_url="https://cdn.example.com/video.webm",
@@ -431,8 +431,8 @@ def test_archive_item_audio_preserves_stale_video_until_publication(
     )
     storages["archive_media"].save(item.archived_video_path, ContentFile(b"old-video"))
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"fresh-audio"],
             content_type="audio/mpeg",
             final_url="https://cdn.example.com/audio.mp3",
@@ -460,8 +460,8 @@ def test_archive_item_audio_cleans_up_failed_video_archival_before_persisting_ob
         f"items/{item.pk}/audio/extracted.mp3",
     )
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"video-bytes"],
             content_type="video/mp4",
             final_url="https://cdn.example.com/video.mp4",
@@ -519,8 +519,8 @@ def test_extraction_limits_preserve_previous_media(
         body += "sys.stderr.write('https://private.invalid/secret')\nsys.exit(1)\n"
     ffmpeg_script(body)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"video"], content_type="video/mp4", final_url=item.original_url
         ),
     )
@@ -585,8 +585,8 @@ def test_noisy_ffmpeg_persists_only_fixed_failure(stream, monkeypatch, ffmpeg_sc
     ffmpeg_script(f"import sys\nsys.{stream}.write('https://private.invalid/secret\\n' * 100000)\n")
     item = Item.objects.create(original_url="https://example.test/a.mp4", kind=ItemKind.VIDEO)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse(
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse(
             [b"video"], content_type="video/mp4", final_url=item.original_url
         ),
     )
@@ -632,7 +632,7 @@ def test_real_ffmpeg_synthetic_audio_respects_output_ceiling(limited, settings, 
 def test_video_download_and_extraction_share_budget_after_capacity_wait(
     monkeypatch, download_seconds
 ):
-    from archive import media_archival
+    from archive import media_archival, media_files
 
     item = Item.objects.create(original_url="https://example.com/video.mp4", kind=ItemKind.VIDEO)
     clock = 100.0
@@ -643,7 +643,7 @@ def test_video_download_and_extraction_share_budget_after_capacity_wait(
         clock += 6
         return 10**15
 
-    def download(request, *, timeout):
+    def download(request, *, timeout, max_bytes):
         nonlocal clock
         times.append(("download", timeout))
         clock += download_seconds
@@ -656,8 +656,8 @@ def test_video_download_and_extraction_share_budget_after_capacity_wait(
         _fake_ffmpeg_run(command, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(media_archival, "monotonic", lambda: clock)
-    monkeypatch.setattr(media_archival, "_temp_free_bytes", disk_space)
-    monkeypatch.setattr(media_archival, "_open_direct_media", download)
+    monkeypatch.setattr(media_files, "_temp_free_bytes", disk_space)
+    monkeypatch.setattr(media_archival, "open_remote_media", download)
     monkeypatch.setattr(media_archival, "run_media_command", extract)
 
     if download_seconds == 4:
@@ -673,7 +673,7 @@ def test_video_download_and_extraction_share_budget_after_capacity_wait(
 
 @pytest.mark.django_db
 def test_direct_audio_download_uses_remaining_budget_after_capacity_wait(monkeypatch):
-    from archive import media_archival
+    from archive import media_archival, media_files
 
     item = Item.objects.create(
         original_url="https://example.com/episode.mp3", kind=ItemKind.PODCAST_EPISODE
@@ -686,13 +686,13 @@ def test_direct_audio_download_uses_remaining_budget_after_capacity_wait(monkeyp
         clock += 6
         return 10**15
 
-    def download(request, *, timeout):
+    def download(request, *, timeout, max_bytes):
         seen.append(timeout)
         return _FakeResponse([b"ID3-audio"])
 
     monkeypatch.setattr(media_archival, "monotonic", lambda: clock)
-    monkeypatch.setattr(media_archival, "_temp_free_bytes", disk_space)
-    monkeypatch.setattr(media_archival, "_open_direct_media", download)
+    monkeypatch.setattr(media_files, "_temp_free_bytes", disk_space)
+    monkeypatch.setattr(media_archival, "open_remote_media", download)
 
     result = archive_item_audio(item, timeout=10)
     with storages["archive_media"].open(result.object_name) as audio:

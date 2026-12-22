@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import mimetypes
 import re
 import uuid
 from contextlib import ExitStack, closing, contextmanager, suppress
@@ -28,20 +27,21 @@ from archive.api_responses import (
     safe_api_error,
 )
 from archive.classification import resolve_media_sources_for_item
-from archive.media_archival import (
-    DIRECT_MEDIA_BUDGET_EXCEEDED,
-    GENERIC_CONTENT_TYPES,
+from archive.media_archival import convert_audio_for_transcription, transcription_audio_limit
+from archive.media_files import (
     MediaArchivalError,
-    MediaSizeLimitError,
-    _open_direct_media,
-    convert_audio_for_transcription,
     open_archived_audio,
     open_archived_video,
     temp_space_admission,
-    transcription_audio_limit,
 )
-from archive.metadata import REQUEST_HEADERS
+from archive.media_types import GENERIC_CONTENT_TYPES, detect_suffix
 from archive.models import Item
+from archive.remote_fetch import (
+    DIRECT_MEDIA_BUDGET_EXCEEDED,
+    REQUEST_HEADERS,
+    MediaSizeLimitError,
+    open_remote_media,
+)
 from archive.transcription_config import size_scaled_seconds, transcription_max_gap_seconds
 from archive.upstream_http import api_url
 from archive.upstream_http import open_authenticated_url as urlopen
@@ -406,7 +406,7 @@ def _download_remote_media(
         # A disposable child process performs the fetch and is killed at the
         # remaining pipeline budget, so DNS, redirects and drip-fed bodies all
         # count against the one elapsed deadline.
-        with _open_direct_media(
+        with open_remote_media(
             request, timeout=budget, max_bytes=MAX_TRANSCRIPTION_BYTES
         ) as response:
             content_type = (response.headers.get_content_type() or "").lower()
@@ -1043,18 +1043,9 @@ def _oversized_archived_video_not_supported() -> TranscriptionGenerationError:
 
 
 def _detect_suffix(url: str, content_type: str) -> str:
-    path = urlparse(url).path.lower()
-    for suffix in SUPPORTED_SUFFIXES:
-        if path.endswith(suffix):
-            return suffix
-
-    if content_type in CONTENT_TYPE_SUFFIXES:
-        return CONTENT_TYPE_SUFFIXES[content_type]
-
-    guessed_suffix = mimetypes.guess_extension(content_type or "", strict=False) or ""
-    if guessed_suffix in SUPPORTED_SUFFIXES:
-        return guessed_suffix
-    return ""
+    return detect_suffix(
+        url, content_type, by_content_type=CONTENT_TYPE_SUFFIXES, suffixes=SUPPORTED_SUFFIXES
+    )
 
 
 def _build_transcription_prompt(item: Item) -> str:

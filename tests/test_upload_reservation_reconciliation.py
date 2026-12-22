@@ -15,7 +15,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import OperationalError, connections
 
-from archive.media_archival import save_reserved_media_file
+from archive.media_files import save_reserved_media_file
 from archive.models import EnrichmentStatus, Item, ItemKind, PendingArchiveMediaUpload
 
 ATTEMPT = datetime(2026, 11, 8, 12, tzinfo=UTC)

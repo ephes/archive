@@ -14,7 +14,8 @@ from django.utils import timezone
 
 from archive import services, work_queue
 from archive.article_audio import ArticleAudioJobUpdate
-from archive.media_archival import ArchivedAudio, save_reserved_media_file
+from archive.media_archival import ArchivedAudio
+from archive.media_files import save_reserved_media_file
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, PendingArchiveMediaUpload
 

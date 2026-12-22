@@ -56,6 +56,8 @@
 - Keep the status rules of the processing steps and the worker's queue in their own modules
   (`step_state`, `work_queue`), and describe the code in `docs/architecture.md`. No change in
   behaviour.
+- Fetch pages and media files through one module (`remote_fetch`) and keep temporary space, stored
+  files and file types in modules of their own. No change in behaviour.
 
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a

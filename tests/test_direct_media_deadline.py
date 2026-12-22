@@ -18,7 +18,7 @@ from urllib.request import Request
 import pytest
 from django.core.files.storage import storages
 
-from archive import direct_media_download, media_archival, metadata
+from archive import direct_media_download, media_archival, metadata, remote_fetch
 from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.media_storage import iter_archive_media_object_names
 from archive.models import Item, ItemKind
@@ -97,10 +97,11 @@ def isolated_storage(settings, tmp_path):
     ],
 )
 def test_direct_download_has_total_deadline(media_server, path, kind, monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        "archive.media_archival.TemporaryDirectory",
-        partial(tempfile.TemporaryDirectory, dir=tmp_path),
-    )
+    for module in ("media_archival", "remote_fetch"):
+        monkeypatch.setattr(
+            f"archive.{module}.TemporaryDirectory",
+            partial(tempfile.TemporaryDirectory, dir=tmp_path),
+        )
     item = Item.objects.create(original_url=media_server + path, kind=kind)
     started = time.monotonic()
     with pytest.raises(MediaArchivalError, match="elapsed download budget"):
@@ -135,7 +136,7 @@ def test_real_download_byte_limit_still_applies(media_server, settings):
 @pytest.mark.parametrize("returncode,stdout", [(-9, ""), (1, "{}"), (0, "[]"), (0, "{}")])
 def test_child_crash_reports_exit_code_and_diagnostic(monkeypatch, returncode, stdout):
     monkeypatch.setattr(
-        "archive.media_archival.run_download",
+        "archive.remote_fetch.run_download",
         lambda *args, **kwargs: subprocess.CompletedProcess(
             args=[], returncode=returncode, stdout=stdout, stderr="traceback\nchild failed\n"
         ),
@@ -179,7 +180,7 @@ def test_remote_transcription_source_obeys_pipeline_deadline(
     from archive.transcriptions import TranscriptionGenerationError, generate_item_transcript
 
     monkeypatch.setattr(
-        "archive.media_archival.TemporaryDirectory",
+        "archive.remote_fetch.TemporaryDirectory",
         partial(tempfile.TemporaryDirectory, dir=tmp_path),
     )
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
@@ -301,12 +302,12 @@ def test_stage_write_must_persist_the_whole_chunk(
         staged.append((path, status, json.loads(stdout.getvalue()), path.read_bytes()))
         return subprocess.CompletedProcess(command, status, stdout.getvalue(), "")
 
-    monkeypatch.setattr(media_archival, "run_download", run_download)
-    monkeypatch.setattr(metadata, "run_download", run_download)
+    monkeypatch.setattr(remote_fetch, "run_download", run_download)
+    monkeypatch.setattr(remote_fetch, "run_download", run_download)
     if metadata_mode:
         if short_write:
             with pytest.raises(
-                metadata.MetadataExtractionError, match="Short download stage write"
+                remote_fetch.MetadataExtractionError, match="Short download stage write"
             ):
                 metadata.extract_metadata_from_url(url)
         else:
@@ -374,11 +375,11 @@ raise SystemExit(main())
         assert len(result.stdout) < 1024
         return result
 
-    monkeypatch.setattr(media_archival, "run_download", run)
+    monkeypatch.setattr(remote_fetch, "run_download", run)
     with pytest.raises(
         MediaArchivalError, match="^Media download failed: synthetic response close"
     ):
-        with media_archival._open_direct_media(
+        with media_archival.open_remote_media(
             Request("https://example.test/audio.mp3"), timeout=5, max_bytes=32
         ):
             pytest.fail("download published despite a failed response close")

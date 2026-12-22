@@ -12,11 +12,8 @@ from django.core.files.storage import storages
 from django.core.management import call_command
 from test_media_archival import _FakeResponse
 
-from archive.media_archival import (
-    ArchiveMediaStorageKeyError,
-    MediaArchivalError,
-    save_reserved_media_file,
-)
+from archive.media_archival import MediaArchivalError
+from archive.media_files import ArchiveMediaStorageKeyError, save_reserved_media_file
 from archive.models import EnrichmentStatus, Item, ItemKind, PendingArchiveMediaUpload
 from archive.services import enrich_item_media_archive
 
@@ -74,8 +71,8 @@ def test_relocated_key_is_refused_before_publication_while_sweeper_runs(monkeypa
     storage = storages["archive_media"]
     _old_mtime(monkeypatch)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse([b"audio"]),
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
     )
 
     def sweep_while_paused(stored):
@@ -177,10 +174,10 @@ def test_storage_key_refusal_survives_warning_failure(monkeypatch, caplog):
         raise OSError("synthetic logging failure")
 
     monkeypatch.setattr(storage, "save", misreporting_save)
-    monkeypatch.setattr("archive.media_archival.logger.warning", fail_warning)
+    monkeypatch.setattr("archive.media_files.logger.warning", fail_warning)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse([b"audio"]),
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
     )
 
     assert enrich_item_media_archive(item) is False
@@ -223,8 +220,8 @@ def test_storage_key_refusal_is_recorded_when_a_shared_log_handler_fails(
 
     monkeypatch.setattr(storage, "save", misreporting_save)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
-        lambda request, timeout: _FakeResponse([b"audio"]),
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
     )
     if cleanup_fails:
 
@@ -232,7 +229,7 @@ def test_storage_key_refusal_is_recorded_when_a_shared_log_handler_fails(
             raise RuntimeError("synthetic cleanup failure")
 
         monkeypatch.setattr(
-            "archive.media_archival.delete_unreferenced_archive_media_paths", fail_cleanup
+            "archive.media_files.delete_unreferenced_archive_media_paths", fail_cleanup
         )
     handler = _FailingHandler()
     shared = logging.getLogger("archive")

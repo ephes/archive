@@ -12,7 +12,8 @@ from io import BytesIO
 import pytest
 
 from archive.direct_media_download import unpack_gzip
-from archive.metadata import MetadataExtractionError, extract_metadata_from_url
+from archive.metadata import extract_metadata_from_url
+from archive.remote_fetch import MetadataExtractionError
 from archive.summaries import (
     MAX_SUMMARY_SOURCE_BYTES,
     SummaryGenerationError,

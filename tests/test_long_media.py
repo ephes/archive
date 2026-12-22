@@ -26,13 +26,8 @@ from django.utils import timezone
 from storages.backends.s3 import S3File, S3Storage
 
 from archive.management.commands.run_metadata_worker import Command as WorkerCommand
-from archive.media_archival import (
-    MediaArchivalError,
-    S3RangeReader,
-    archive_item_audio,
-    ensure_temp_space,
-    open_archived_audio,
-)
+from archive.media_archival import MediaArchivalError, archive_item_audio
+from archive.media_files import S3RangeReader, ensure_temp_space, open_archived_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import _mark_transcript_pending
 from archive.transcription_config import (
@@ -293,7 +288,7 @@ def test_s3_range_reader_retires_body_when_close_and_warning_fail(monkeypatch, r
 
     monkeypatch.setattr(body, "read", fail_read)
     monkeypatch.setattr(body, "close", fail_close)
-    monkeypatch.setattr("archive.media_archival.logger.warning", fail_warning)
+    monkeypatch.setattr("archive.media_files.logger.warning", fail_warning)
     if read_fails:
         with pytest.raises(OSError) as caught:
             reader.read(3)
@@ -532,7 +527,7 @@ def test_public_archived_audio_revalidates_against_the_opened_s3_generation(
 
 def test_ensure_temp_space_keeps_the_reserve(settings, monkeypatch):
     settings.ARCHIVE_MEDIA_TEMP_RESERVE_BYTES = 100
-    monkeypatch.setattr("archive.media_archival._temp_free_bytes", lambda: 1_000)
+    monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: 1_000)
     ensure_temp_space(900, purpose="Test")
     with pytest.raises(MediaArchivalError, match="needs 1001 bytes of free temporary disk space"):
         ensure_temp_space(901, purpose="Test")
@@ -559,9 +554,9 @@ def test_archival_refuses_before_downloading_without_temp_space(
         original_url="https://example.com/long",
         **{"kind": ItemKind.PODCAST_EPISODE, **fields},
     )
-    monkeypatch.setattr("archive.media_archival._temp_free_bytes", lambda: needed * 1000 - 1)
+    monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: needed * 1000 - 1)
     monkeypatch.setattr(
-        "archive.media_archival._open_direct_media",
+        "archive.media_archival.open_remote_media",
         lambda *a, **k: pytest.fail("download started without temporary space"),
     )
     monkeypatch.setattr(
@@ -573,7 +568,7 @@ def test_archival_refuses_before_downloading_without_temp_space(
         archive_item_audio(item=item)
 
     # One byte more and the same item is admitted (the download then fails here).
-    monkeypatch.setattr("archive.media_archival._temp_free_bytes", lambda: needed * 1000)
+    monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: needed * 1000)
     with pytest.raises(BaseException) as admitted:
         archive_item_audio(item=item)
     assert "download started without temporary space" in str(admitted.value)
@@ -596,7 +591,7 @@ def test_staging_refuses_without_temp_space_before_any_request(settings, monkeyp
     settings.ARCHIVE_TRANSCRIPTION_API_BASE = "https://voxhelm.example.test/v1"
     settings.ARCHIVE_MEDIA_TEMP_RESERVE_BYTES = 0
     item = _long_item(5000)
-    monkeypatch.setattr("archive.media_archival._temp_free_bytes", lambda: 4999)
+    monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: 4999)
     monkeypatch.setattr(
         "archive.transcriptions.urlopen", lambda *a, **k: pytest.fail("request was sent")
     )
@@ -630,26 +625,26 @@ def test_staged_transcription_deadline_grows_with_the_archived_size(settings, mo
 
 
 def test_object_storage_adds_no_stored_copies_to_the_temp_budget(s3_archive_media):
-    from archive.media_archival import _stored_copies_on_temp_volume
+    from archive.media_files import stored_copies_on_temp_volume
 
-    assert _stored_copies_on_temp_volume(2) == 0
+    assert stored_copies_on_temp_volume(2) == 0
 
 
 def test_local_storage_on_another_volume_adds_no_stored_copies(settings, monkeypatch):
-    from archive import media_archival
+    from archive import media_archival, media_files
 
     real_stat = media_archival.Path.stat
 
     def fake_stat(self, *args, **kwargs):
         result = real_stat(self, *args, **kwargs)
-        if str(self) == media_archival.gettempdir():
+        if str(self) == media_files.gettempdir():
             return SimpleNamespace(st_dev=result.st_dev + 1)
         return result
 
     monkeypatch.setattr(media_archival.Path, "stat", fake_stat)
-    assert media_archival._stored_copies_on_temp_volume(2) == 0
+    assert media_files.stored_copies_on_temp_volume(2) == 0
     monkeypatch.setattr(media_archival.Path, "stat", real_stat)
-    assert media_archival._stored_copies_on_temp_volume(2) == 2
+    assert media_files.stored_copies_on_temp_volume(2) == 2
 
 
 def test_media_command_is_killed_when_its_directory_outgrows_the_budget(tmp_path):
@@ -693,10 +688,10 @@ def test_media_command_is_killed_when_one_file_outgrows_the_file_budget(tmp_path
 
 
 def test_temp_space_admission_refuses_a_lock_acquired_after_the_deadline(monkeypatch):
-    from archive import media_archival
+    from archive import media_files
 
     calls = {"n": 0}
-    real_flock = media_archival.fcntl.flock
+    real_flock = media_files.fcntl.flock
     clock = {"now": 100.0}
 
     def flock(fd, op):
@@ -708,11 +703,11 @@ def test_temp_space_admission_refuses_a_lock_acquired_after_the_deadline(monkeyp
     def sleep(seconds):
         clock["now"] = 200.0  # the holder releases only after the deadline (150)
 
-    monkeypatch.setattr(media_archival.fcntl, "flock", flock)
-    monkeypatch.setattr(media_archival, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(media_archival, "sleep", sleep)
+    monkeypatch.setattr(media_files.fcntl, "flock", flock)
+    monkeypatch.setattr(media_files, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(media_files, "sleep", sleep)
     with pytest.raises(MediaArchivalError, match="timed out waiting"):
-        with media_archival.temp_space_admission(1, purpose="Test", timeout=50.0):
+        with media_files.temp_space_admission(1, purpose="Test", timeout=50.0):
             pytest.fail("admitted after the deadline")
     assert calls["n"] == 2
 
@@ -723,7 +718,7 @@ def test_temp_space_admission_serializes_media_work_across_processes(tmp_path, m
 
     from django.conf import settings
 
-    from archive import media_archival
+    from archive import media_archival, media_files
 
     # Not the temporary directory: workers with private /tmp directories share it.
     lock_path = tmp_path / "shared" / "db.sqlite3.media-temp-space.lock"
@@ -748,7 +743,7 @@ def test_temp_space_admission_serializes_media_work_across_processes(tmp_path, m
         assert holder.stdout.readline().strip() == "held"
         started = time.monotonic()
         with pytest.raises(MediaArchivalError, match="waiting for other media work"):
-            with media_archival.temp_space_admission(1, purpose="Test", timeout=0.6):
+            with media_files.temp_space_admission(1, purpose="Test", timeout=0.6):
                 pytest.fail("admitted while another process held the lock")
         assert time.monotonic() - started >= 0.5
     finally:
@@ -756,9 +751,9 @@ def test_temp_space_admission_serializes_media_work_across_processes(tmp_path, m
         holder.wait(timeout=10)
     # Released by the holder's exit: the next admission proceeds and releases again.
     assert media_archival.settings.ARCHIVE_MEDIA_TEMP_LOCK_PATH == str(lock_path)
-    with media_archival.temp_space_admission(1, purpose="Test", timeout=5):
+    with media_files.temp_space_admission(1, purpose="Test", timeout=5):
         pass
-    with media_archival.temp_space_admission(1, purpose="Test", timeout=5):
+    with media_files.temp_space_admission(1, purpose="Test", timeout=5):
         pass
 
 
@@ -1213,7 +1208,7 @@ def test_real_ytdlp_stops_before_the_first_postprocessor_without_progress_callba
 def test_staging_budget_is_recomputed_after_disk_admission(
     settings, monkeypatch, admission_seconds
 ):
-    from archive import media_archival, transcriptions
+    from archive import media_files, transcriptions
 
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     settings.ARCHIVE_TRANSCRIPTION_API_BASE = "https://voxhelm.example.test/v1"
@@ -1230,9 +1225,9 @@ def test_staging_budget_is_recomputed_after_disk_admission(
         sends.append((timeout, deadline))
         return "upload-1"
 
-    monkeypatch.setattr(media_archival, "monotonic", lambda: clock)
+    monkeypatch.setattr(media_files, "monotonic", lambda: clock)
     monkeypatch.setattr(transcriptions, "monotonic", lambda: clock)
-    monkeypatch.setattr(media_archival, "_temp_free_bytes", disk_space)
+    monkeypatch.setattr(media_files, "_temp_free_bytes", disk_space)
     monkeypatch.setattr(transcriptions, "_send_staged_upload", send)
 
     if admission_seconds > 10:

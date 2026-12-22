@@ -18,7 +18,7 @@ from django.http import FileResponse, HttpRequest, HttpResponse, HttpResponseNot
 from django.utils.http import parse_etags
 from storages.backends.s3 import S3File
 
-from archive.media_archival import S3RangeReader
+from archive.media_files import S3RangeReader
 
 logger = logging.getLogger(__name__)
 

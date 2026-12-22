@@ -10,7 +10,8 @@ from test_attempt_ownership import idle_item
 from archive import services
 from archive.article_audio import ArticleAudioJobUpdate
 from archive.management.commands import run_metadata_worker as worker
-from archive.media_archival import ArchivedAudio, save_reserved_media_file
+from archive.media_archival import ArchivedAudio
+from archive.media_files import save_reserved_media_file
 from archive.metadata import ExtractedMetadata, extract_metadata_from_html
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, PendingArchiveMediaUpload, ProcessingEvent

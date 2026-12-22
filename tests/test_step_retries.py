@@ -20,9 +20,10 @@ from archive import article_audio, media_archival, services, work_queue
 from archive.article_audio import ArticleAudioGenerationError, ArticleAudioJobUpdate
 from archive.capture import capture_item
 from archive.media_archival import ArchivedAudio, MediaArchivalError, archive_item_audio
-from archive.metadata import ExtractedMetadata, MetadataExtractionError
+from archive.metadata import ExtractedMetadata
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind
+from archive.remote_fetch import MetadataExtractionError
 from archive.summaries import GeneratedSummary
 from archive.transcriptions import (
     TranscriptionGenerationError,
@@ -237,7 +238,7 @@ def test_transcript_attempts_are_bounded(monkeypatch, settings, base, error, att
 def test_failed_download_is_told_apart_from_a_failed_request(monkeypatch):
     item = Item(pk=1, original_url="https://example.com/ep.mp3", kind=ItemKind.PODCAST_EPISODE)
     monkeypatch.setattr(
-        "archive.transcriptions._open_direct_media",
+        "archive.transcriptions.open_remote_media",
         failing([], MediaArchivalError("refused"), 9, None),
     )
     with pytest.raises(TranscriptionGenerationError) as failure:
@@ -602,7 +603,7 @@ def test_text_page_is_not_archived_as_audio(
             archive_item_audio(item)
     else:
         request = Request("https://example.test/ep.mp3")
-        with media_archival._open_direct_media(request, timeout=30) as response:
+        with media_archival.open_remote_media(request, timeout=30, max_bytes=1000) as response:
             assert response.headers.get_content_type() == stored_type
 
 

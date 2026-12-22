@@ -17,14 +17,14 @@ from archive.api_responses import (
     read_api_response,
     safe_api_error,
 )
-from archive.metadata import (
+from archive.models import Item
+from archive.remote_fetch import (
     REQUEST_HEADERS,
     MetadataExtractionError,
     UnsupportedPageTypeError,
-    _open_metadata_url,
     declared_page_charset,
+    open_page,
 )
-from archive.models import Item
 from archive.upstream_http import open_authenticated_url as urlopen
 
 logger = logging.getLogger(__name__)
@@ -325,9 +325,7 @@ def extract_summary_source_from_url(
     limit = MAX_SUMMARY_SOURCE_BYTES + 1
     request = Request(url, headers=REQUEST_HEADERS)
     try:
-        with _open_metadata_url(
-            request, timeout=timeout, max_bytes=limit, plain_text=True
-        ) as response:
+        with open_page(request, timeout=timeout, max_bytes=limit, plain_text=True) as response:
             content_type = response.headers.get_content_type()
             charset = response.headers.get_content_charset() or ""
             payload = response.read(limit)

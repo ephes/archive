@@ -28,7 +28,8 @@ def main() -> None:
 
     from archive import services
     from archive.management.commands.run_metadata_worker import Command
-    from archive.media_archival import ArchivedAudio, save_reserved_media_file
+    from archive.media_archival import ArchivedAudio
+    from archive.media_files import save_reserved_media_file
     from archive.models import EnrichmentStatus as Status
     from archive.models import Item, ItemKind, PendingArchiveMediaUpload, ProcessingEvent
 

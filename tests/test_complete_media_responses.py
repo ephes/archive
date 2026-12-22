@@ -12,7 +12,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 from test_media_archival import _fake_ffmpeg_run
 
-from archive import article_audio, media_archival, metadata, upstream_http
+from archive import article_audio, media_archival, metadata, remote_fetch, upstream_http
 from archive.media_storage import iter_archive_media_object_names
 from archive.models import EnrichmentStatus, Item, ItemKind, PendingArchiveMediaUpload
 from archive.services import enrich_item_media_archive
@@ -76,8 +76,8 @@ def synthetic_public_response(monkeypatch):
             exchanges.append((result, path))
             return result
 
-        monkeypatch.setattr(media_archival, "run_download", download)
-        monkeypatch.setattr(metadata, "run_download", download)
+        monkeypatch.setattr(remote_fetch, "run_download", download)
+        monkeypatch.setattr(remote_fetch, "run_download", download)
         return exchanges
 
     return install
@@ -181,8 +181,8 @@ def test_public_oversized_declared_length_is_refused_before_read(synthetic_publi
     )
     request = Request("https://example.test/audio.mp3")
 
-    with pytest.raises(media_archival.MediaSizeLimitError, match="3-byte archive limit"):
-        with media_archival._open_direct_media(request, timeout=2, max_bytes=3):
+    with pytest.raises(remote_fetch.MediaSizeLimitError, match="3-byte archive limit"):
+        with media_archival.open_remote_media(request, timeout=2, max_bytes=3):
             pytest.fail("oversized download must not be opened")
 
     result, path = exchanges[0]
@@ -198,7 +198,7 @@ def test_public_declared_length_equal_to_limit_is_accepted(synthetic_public_resp
     synthetic_public_response({"headers": [("Content-Length", "3")]})
     request = Request("https://example.test/audio.mp3")
 
-    with media_archival._open_direct_media(request, timeout=2, max_bytes=3) as response:
+    with media_archival.open_remote_media(request, timeout=2, max_bytes=3) as response:
         assert response.read() == b"abc"
 
 
@@ -263,7 +263,7 @@ def test_metadata_refuses_unsupported_types_before_read(
     exchanges = synthetic_public_response({"content_type": content_type, "no_read": True})
     message = f"Unsupported content type: {reported_type}"
 
-    with pytest.raises(metadata.MetadataExtractionError) as caught:
+    with pytest.raises(remote_fetch.MetadataExtractionError) as caught:
         metadata.extract_metadata_from_url("https://example.test/page")
 
     assert str(caught.value) == f"Could not fetch metadata: {message}"
@@ -427,7 +427,7 @@ def test_partial_response_refused_before_body(
         error = OSError
     else:
         exchanges = synthetic_public_response(config)
-        response = media_archival._open_direct_media(request, timeout=5)
+        response = media_archival.open_remote_media(request, timeout=5, max_bytes=1000)
         error = media_archival.MediaArchivalError
     with pytest.raises(error, match="complete HTTP 200 representation"):
         with response:

@@ -46,7 +46,7 @@ from archive.classification import (
 )
 from archive.forms import ArchiveAuthenticationForm, ItemForm
 from archive.json_objects import unique_json_object as _unique_json_object
-from archive.media_archival import MediaArchivalError, S3RangeReader, open_archived_audio
+from archive.media_files import MediaArchivalError, S3RangeReader, open_archived_audio
 from archive.media_responses import ranged_file_response
 from archive.models import Item, ItemKind, PodcastFeedPolicy
 from archive.processing_health import processing_health_snapshot

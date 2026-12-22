@@ -127,7 +127,7 @@ def test_generate_item_transcript_downloads_media_and_parses_response(
 
     monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
     monkeypatch.setattr(
-        "archive.transcriptions._open_direct_media",
+        "archive.transcriptions.open_remote_media",
         lambda request, *, timeout, max_bytes: fake_urlopen(request, timeout),
     )
 
@@ -146,7 +146,7 @@ def test_generate_item_transcript_rejects_oversized_media(monkeypatch, settings)
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
 
     monkeypatch.setattr(
-        "archive.transcriptions._open_direct_media",
+        "archive.transcriptions.open_remote_media",
         lambda request, *, timeout, max_bytes: _FakeResponse(
             b"x" * (MAX_TRANSCRIPTION_BYTES + 1),
             content_type="audio/mpeg",

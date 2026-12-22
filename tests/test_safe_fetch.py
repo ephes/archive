@@ -10,8 +10,9 @@ from urllib.request import Request
 import pytest
 
 from archive import safe_fetch
-from archive.metadata import MetadataExtractionError, extract_metadata_from_url
+from archive.metadata import extract_metadata_from_url
 from archive.models import Item, ItemKind
+from archive.remote_fetch import MetadataExtractionError
 from archive.safe_fetch import BlockedFetchError, check_resolved_address, open_public_url
 from archive.summaries import SummaryGenerationError, extract_summary_source_from_url
 from archive.transcriptions import TranscriptionGenerationError, generate_item_transcript

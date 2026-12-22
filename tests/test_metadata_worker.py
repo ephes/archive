@@ -242,7 +242,8 @@ def test_stall_recovers_claim_that_only_needs_stage_normalization(monkeypatch):
 @pytest.mark.django_db
 @pytest.mark.parametrize("outcome", ["blank_title", "url_title", "failure"])
 def test_worker_output_uses_item_identity_without_url_secrets(monkeypatch, caplog, capsys, outcome):
-    from archive.metadata import ExtractedMetadata, MetadataExtractionError
+    from archive.metadata import ExtractedMetadata
+    from archive.remote_fetch import MetadataExtractionError
 
     url = "https://USER_SENTINEL:PASS_SENTINEL@example.com/page?private=QUERY_SENTINEL"
     item = Item.objects.create(

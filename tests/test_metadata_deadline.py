@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from archive import metadata
+from archive import metadata, remote_fetch
 
 
 @pytest.mark.parametrize("stage", ["dns", "body"])
@@ -59,10 +59,10 @@ raise SystemExit(namespace['main']())
         time.sleep(1.2)
         raise OSError("synthetic late failure")
 
-    monkeypatch.setattr(metadata, "run_download", run_download, raising=False)
+    monkeypatch.setattr(remote_fetch, "run_download", run_download, raising=False)
     monkeypatch.setattr(metadata, "open_public_url", old_open, raising=False)
     started = time.monotonic()
-    with pytest.raises(metadata.MetadataExtractionError, match="total timeout"):
+    with pytest.raises(remote_fetch.MetadataExtractionError, match="total timeout"):
         metadata.extract_metadata_from_url("https://example.test/page", timeout=1)
     assert time.monotonic() - started < 3
     assert marker.read_text() == stage
@@ -155,7 +155,7 @@ raise SystemExit(namespace['main']())
         seen.append(result.returncode)
         return result
 
-    monkeypatch.setattr(metadata, "run_download", run_download)
+    monkeypatch.setattr(remote_fetch, "run_download", run_download)
     if outcome == "success":
         result = metadata.extract_metadata_from_url("https://example.test/page", timeout=3)
         assert result.title == "Grüße"
@@ -167,7 +167,7 @@ raise SystemExit(namespace['main']())
             if outcome == "http"
             else "Could not fetch metadata: synthetic DNS failure"
         )
-        with pytest.raises(metadata.MetadataExtractionError) as exc:
+        with pytest.raises(remote_fetch.MetadataExtractionError) as exc:
             metadata.extract_metadata_from_url("https://example.test/page", timeout=3)
         assert str(exc.value) == message
         assert seen == [1]

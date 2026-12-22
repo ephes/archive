@@ -15,7 +15,7 @@ from urllib.request import Request
 
 import pytest
 
-from archive import media_archival, safe_fetch, summaries, video_page_download
+from archive import media_archival, remote_fetch, safe_fetch, summaries, video_page_download
 from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.metadata import extract_metadata_from_html, extract_metadata_from_url
 from archive.models import Item, ItemKind
@@ -213,7 +213,7 @@ def _drip(server, step):
 
 @pytest.mark.django_db
 def test_silent_media_server_ends_the_download_long_before_the_budget(server, monkeypatch):
-    monkeypatch.setattr(media_archival, "MEDIA_STALL_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(remote_fetch, "MEDIA_STALL_TIMEOUT_SECONDS", 1)
     server.replies["/a.mp3"] = _stall(server, "audio/mpeg")
     started = time.monotonic()
 
@@ -225,7 +225,7 @@ def test_silent_media_server_ends_the_download_long_before_the_budget(server, mo
 
 @pytest.mark.django_db
 def test_slow_but_steady_media_server_may_outlast_the_stall_limit(server, monkeypatch):
-    monkeypatch.setattr(media_archival, "MEDIA_STALL_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(remote_fetch, "MEDIA_STALL_TIMEOUT_SECONDS", 1)
     server.replies["/a.mp3"] = _drip(server, 0.1)
 
     assert archive_item_audio(_podcast(f"{server.url}/a.mp3"), timeout=25).size_bytes == 20
@@ -315,7 +315,7 @@ def test_untyped_direct_video_uses_the_requested_file_name(server, tmp_path):
     server.replies["/clip.mp4"] = ({"Location": "/blob/abc"}, b"")
     server.replies["/blob/abc"] = ({"Content-Type": "application/octet-stream"}, b"video")
 
-    path, content_type, size = media_archival._download_direct_video_source(
+    path, content_type, size = media_archival._download_video_source(
         source_url=f"{server.url}/clip.mp4", temp_dir=tmp_path, timeout=10
     )
 

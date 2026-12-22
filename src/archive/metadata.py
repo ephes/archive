@@ -1,24 +1,14 @@
 from __future__ import annotations
 
 import codecs
-import ipaddress
 import json
 import re
-import subprocess
-import sys
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
-from email.message import Message
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from pathlib import Path
-from subprocess import run as run_download
-from tempfile import TemporaryDirectory
-from time import monotonic
-from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import urldefrag, urlparse
 from urllib.request import Request
 
 from django.utils import timezone
@@ -26,10 +16,15 @@ from django.utils.dateparse import parse_date, parse_datetime
 
 from archive.direct_media_download import supports_metadata_content_type
 from archive.json_objects import unique_json_object
+from archive.media_urls import looks_like_audio, looks_like_media, normalize_media_url
 from archive.models import Item
+from archive.remote_fetch import (
+    REQUEST_HEADERS,
+    MetadataExtractionError,
+    declared_page_charset,
+    open_page,
+)
 
-AUDIO_SUFFIXES = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav")
-VIDEO_SUFFIXES = (".mp4", ".m4v", ".mov", ".webm", ".m3u8")
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_JSONLD_DEPTH = 32
 MAX_JSONLD_NODES = 10000
@@ -41,26 +36,6 @@ _OTHER_MEDIA_META_PROPERTIES = (
     "og:video",
     "og:video:url",
 )
-REQUEST_HEADERS = {
-    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-    "User-Agent": "archive-bot/1.0 (+https://archive.home.xn--wersdrfer-47a.de/)",
-}
-
-
-class MetadataExtractionError(RuntimeError):
-    # Fixed-shape fetch diagnostic (no URL, host or upstream text).
-    safe_detail = "download failed"
-
-
-class UnsupportedPageTypeError(MetadataExtractionError):
-    """The address answered with something other than a readable page."""
-
-
-class PageFetchTimeoutError(MetadataExtractionError):
-    safe_detail = "exceeded the total timeout"
-
-    def __init__(self) -> None:
-        super().__init__("Metadata fetch exceeded the total timeout")
 
 
 # WDR/ARD mediathek pages embed the real enclosure in an inline (non-JSON-LD)
@@ -294,87 +269,10 @@ class _MetadataHTMLParser(HTMLParser):
             self.media_candidates.append(candidate)
 
 
-@contextmanager
-def _open_metadata_url(
-    request: Request,
-    *,
-    timeout: float,
-    max_bytes: int | None = None,
-    plain_text: bool = False,
-):
-    """Kill and reap the fetch subprocess at one whole-transfer deadline.
-
-    ``plain_text`` is for reading the page's text: it also admits ``text/plain`` (the
-    default for a missing type) and refuses a body cut off before its declared length.
-    """
-    deadline = monotonic() + timeout
-    with TemporaryDirectory(prefix="archive-metadata-") as directory:
-        path = Path(directory) / "source"
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            raise PageFetchTimeoutError
-        options = {
-            "url": request.full_url,
-            "headers": dict(request.header_items()),
-            "path": str(path),
-            "timeout": remaining,
-            "max_bytes": MAX_METADATA_BYTES if max_bytes is None else max_bytes,
-            "metadata": True,
-            "plain_text": plain_text,
-        }
-        try:
-            result = run_download(
-                [sys.executable, "-I", str(Path(__file__).with_name("direct_media_download.py"))],
-                input=json.dumps(options),
-                capture_output=True,
-                text=True,
-                timeout=remaining,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise PageFetchTimeoutError from exc
-        if monotonic() >= deadline:
-            raise PageFetchTimeoutError
-        try:
-            info = json.loads(result.stdout)
-        except (ValueError, TypeError) as exc:
-            raise MetadataExtractionError("Metadata downloader returned an invalid result") from exc
-        if not isinstance(info, dict):
-            raise MetadataExtractionError("Metadata downloader returned an invalid result")
-        if result.returncode:
-            if info.get("unsupported_type") is True:
-                raise UnsupportedPageTypeError(f"Could not fetch metadata: {info.get('error')}")
-            if isinstance(info.get("http_status"), int):
-                message = f"HTTP {info['http_status']} while fetching metadata"
-            elif isinstance(info.get("url_reason"), str):
-                message = f"Could not fetch metadata: {info['url_reason']}"
-            else:
-                message = (
-                    f"Could not fetch metadata: {str(info.get('error', 'download failed'))[:500]}"
-                )
-            error = MetadataExtractionError(message)
-            if isinstance(info.get("safe_error"), str):
-                error.safe_detail = info["safe_error"]
-            raise error
-        final_url = info.get("url")
-        content_type = info.get("content_type")
-        charset = info.get("charset")
-        if (
-            not isinstance(final_url, str)
-            or not isinstance(content_type, str)
-            or not isinstance(charset, str)
-        ):
-            raise MetadataExtractionError("Metadata downloader returned invalid headers")
-        headers = Message()
-        headers.set_type(content_type)
-        headers.set_param("charset", charset)
-        with path.open("rb") as source:
-            yield SimpleNamespace(url=final_url, headers=headers, read=source.read)
-
-
 def extract_metadata_from_url(url: str, timeout: int = 15) -> ExtractedMetadata:
     request = Request(url, headers=REQUEST_HEADERS)
     try:
-        with _open_metadata_url(request, timeout=timeout) as response:
+        with open_page(request, timeout=timeout, max_bytes=MAX_METADATA_BYTES) as response:
             content_type = response.headers.get_content_type()
             if not supports_metadata_content_type(content_type):
                 raise MetadataExtractionError(f"Unsupported content type: {content_type}")
@@ -441,49 +339,6 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     parser.feed(decoder.decode(b"", final=True))
     parser.close()
     return parser
-
-
-class _CharsetDeclarationParser(HTMLParser):
-    """Finds the first ``<meta charset>`` or ``<meta http-equiv="Content-Type">``."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.charset = ""
-
-    def handle_starttag(self, tag: str, attrs) -> None:
-        if tag != "meta" or self.charset:
-            return
-        values = {key: value or "" for key, value in reversed(attrs)}
-        charset = values.get("charset", "")
-        if not charset and values.get("http-equiv", "").strip().lower() == "content-type":
-            header = Message()
-            header["Content-Type"] = values.get("content", "")
-            charset = header.get_content_charset() or ""
-        self.charset = charset.strip().lower()
-
-
-_CHARSET_DECLARATION_BYTES = 1024
-
-
-def declared_page_charset(payload: bytes) -> str:
-    """The charset an HTML page declares in its first 1024 bytes, else ``utf-8``.
-
-    For pages whose HTTP header names none. A declaration that cannot be true (UTF-16
-    in a readable ASCII tag) or that Python cannot decode counts as missing.
-    """
-    if payload.startswith(codecs.BOM_UTF8):
-        return "utf-8"
-    parser = _CharsetDeclarationParser()
-    parser.feed(payload[:_CHARSET_DECLARATION_BYTES].decode("latin-1"))
-    try:
-        b"a".decode(parser.charset)
-        name = codecs.lookup(parser.charset).name
-    except (LookupError, ValueError):
-        return "utf-8"
-    if name in {"iso8859-1", "ascii"}:
-        # As in browsers: such pages use the Windows characters (quotes, dashes).
-        return "cp1252"
-    return "utf-8" if name.startswith(("utf-16", "utf-32")) else name
 
 
 class _FallbackIncrementalDecoder:
@@ -587,7 +442,7 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
     if not audio_url:
         if _is_explicit_audio_evidence(og_audio_url, meta.get("og:audio:type", ""), base_url):
             audio_url = og_audio_url
-        elif _looks_like_audio(media_url):
+        elif looks_like_audio(media_url):
             audio_url = media_url
 
     kind_hint = _first_nonempty(
@@ -597,12 +452,12 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
     )
     media_candidates = tuple(
         ExtractedMediaCandidate(
-            url=_normalize_url(candidate.url, base_url=base_url),
+            url=normalize_media_url(candidate.url, base_url=base_url),
             candidate_type=candidate.candidate_type,
             detection_source=candidate.detection_source,
         )
         for candidate in parser.media_candidates
-        if _normalize_url(candidate.url, base_url=base_url)
+        if normalize_media_url(candidate.url, base_url=base_url)
     )
 
     return ExtractedMetadata(
@@ -611,7 +466,7 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
         author=author,
         original_published_at=original_published_at,
         media_url=media_url,
-        audio_url=_normalize_url(audio_url, base_url=base_url),
+        audio_url=normalize_media_url(audio_url, base_url=base_url),
         kind_hint=kind_hint,
         media_candidates=media_candidates,
     )
@@ -717,10 +572,10 @@ def _extract_from_jsonld_record(record: dict, base_url: str) -> ExtractedMetadat
         _jsonld_media_hint(record.get("contentUrl"), base_url=base_url),
         _jsonld_media_hint(record.get("embedUrl"), base_url=base_url),
         _jsonld_media_hint(record.get("associatedMedia"), base_url=base_url),
-        record_url if _looks_like_media(record_url) else "",
+        record_url if looks_like_media(record_url) else "",
         base_url=base_url,
     )
-    audio_url = media_url if media_url and _looks_like_audio(media_url) else ""
+    audio_url = media_url if media_url and looks_like_audio(media_url) else ""
     kind_hint = _kind_hint_from_jsonld_type(record.get("@type"))
 
     return ExtractedMetadata(
@@ -796,8 +651,10 @@ def _jsonld_media_hint(value, base_url: str) -> str:
     for entry in value:
         hints = (entry.get("contentUrl"), entry.get("url")) if isinstance(entry, dict) else (entry,)
         for hint in hints:
-            url = _normalize_url(_jsonld_media_hint(hint, base_url=base_url), base_url=base_url)
-            if _looks_like_audio(url):
+            url = normalize_media_url(
+                _jsonld_media_hint(hint, base_url=base_url), base_url=base_url
+            )
+            if looks_like_audio(url):
                 return url
     return ""
 
@@ -879,62 +736,6 @@ def _ensure_aware(value: datetime) -> datetime:
     return value
 
 
-def _normalize_url(value: str, base_url: str) -> str:
-    """Absolute http(s) URL for a media reference found in a page, or ``""``.
-
-    Pages are untrusted: a ``javascript:``, ``data:`` or ``file:`` reference must
-    not end up in a stored media URL that is later linked or fetched.
-    """
-    cleaned = value.strip()
-    # Checked before parsing: urllib silently drops embedded tabs and newlines.
-    if not cleaned or _has_forbidden_url_control(cleaned):
-        return ""
-    try:
-        normalized = urljoin(base_url, cleaned)
-        parsed = urlparse(normalized)
-    except ValueError:
-        return ""
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        return ""
-    if _has_forbidden_url_control(normalized) or not _is_valid_http_authority(parsed):
-        return ""
-    return normalized
-
-
-# Characters that never appear in a usable host, whether reg-name or IDN.
-_FORBIDDEN_HOST_CHARACTERS = frozenset(' "<>\\^`{|}%')
-
-
-def _has_forbidden_url_control(url: str) -> bool:
-    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in url)
-
-
-def _is_valid_http_authority(parsed) -> bool:
-    """Hostname and port usable for an HTTP(S) request, via urllib's public API."""
-    try:
-        hostname = parsed.hostname
-        port = parsed.port
-    except ValueError:
-        # Out-of-range or non-numeric port, or a malformed bracketed host.
-        return False
-    if not hostname or port == 0:
-        return False
-    host_part = parsed.netloc.rpartition("@")[2]
-    if host_part.startswith("["):
-        # Only IPv6 literals: no IPvFuture forms, and no zone IDs (link-local,
-        # never a public media host).
-        if "%" in hostname:
-            return False
-        try:
-            ipaddress.IPv6Address(hostname)
-        except ValueError:
-            return False
-        return True
-    return not any(
-        char in _FORBIDDEN_HOST_CHARACTERS or char in ":[]" or char.isspace() for char in hostname
-    )
-
-
 def _first_admitted_url(*values: str | None, base_url: str) -> str:
     """First hint, in priority order, that normalizes to an admitted media URL.
 
@@ -943,7 +744,7 @@ def _first_admitted_url(*values: str | None, base_url: str) -> str:
     """
     for value in values:
         if value:
-            normalized = _normalize_url(value, base_url=base_url)
+            normalized = normalize_media_url(value, base_url=base_url)
             if normalized:
                 return normalized
     return ""
@@ -983,12 +784,3 @@ def _is_explicit_audio_evidence(url: str, declared_type: str, base_url: str) -> 
     if urldefrag(url).url == urldefrag(base_url).url:
         return False
     return not urlparse(url).path.lower().endswith(_HTML_PATH_SUFFIXES)
-
-
-def _looks_like_audio(url: str) -> bool:
-    return urlparse(url).path.lower().endswith(AUDIO_SUFFIXES)
-
-
-def _looks_like_media(url: str) -> bool:
-    path = urlparse(url).path.lower()
-    return path.endswith(AUDIO_SUFFIXES + VIDEO_SUFFIXES)

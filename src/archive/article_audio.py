@@ -20,7 +20,7 @@ from archive.api_responses import (
     read_api_response,
     safe_api_error,
 )
-from archive.media_archival import save_reserved_media_file
+from archive.media_files import save_reserved_media_file
 from archive.media_storage import (
     ArchiveMediaDeletionError,
     delete_unreferenced_archive_media_paths,

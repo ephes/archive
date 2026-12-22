@@ -14,6 +14,7 @@ from django.core.management.base import CommandError
 from django.db import connection
 from django.urls import reverse
 from django.utils import timezone
+from worker_pass import enrich_pending_items
 
 from archive.article_audio import ArticleAudioJobUpdate
 from archive.classification import (
@@ -30,19 +31,19 @@ from archive.metadata import (
 )
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import (
-    MEDIA_ARCHIVE_RETRY_DELAYS,
-    SUMMARY_RETRY_DELAYS,
-    claim_pending_item,
     enrich_item_article_audio,
     enrich_item_metadata,
     enrich_item_transcript,
-    enrich_pending_items,
-    prepare_item_for_enrichment,
+)
+from archive.step_state import prepare_item_for_enrichment
+from archive.summaries import GeneratedSummary
+from archive.work_queue import (
+    RETRY_DELAYS,
+    claim_pending_item,
     recover_processing_items,
     recover_stale_processing_items,
     request_item_reprocess,
 )
-from archive.summaries import GeneratedSummary
 
 
 class _MigrationApps:
@@ -1916,7 +1917,7 @@ def test_media_archive_failures_stop_retrying_after_retry_limit(monkeypatch) -> 
         summary_status=EnrichmentStatus.COMPLETE,
         transcript_status=EnrichmentStatus.COMPLETE,
         media_archive_status=EnrichmentStatus.PROCESSING,
-        media_archive_retry_count=len(MEDIA_ARCHIVE_RETRY_DELAYS),
+        media_archive_retry_count=len(RETRY_DELAYS),
     )
     monkeypatch.setattr(
         "archive.services.archive_item_audio",
@@ -1927,7 +1928,7 @@ def test_media_archive_failures_stop_retrying_after_retry_limit(monkeypatch) -> 
 
     item.refresh_from_db()
     assert item.media_archive_status == EnrichmentStatus.FAILED
-    assert item.media_archive_retry_count == len(MEDIA_ARCHIVE_RETRY_DELAYS) + 1
+    assert item.media_archive_retry_count == len(RETRY_DELAYS) + 1
     assert item.media_archive_retry_at is None
     assert claim_pending_item() is None
 
@@ -2303,7 +2304,7 @@ def test_summary_failures_stop_retrying_after_retry_limit(monkeypatch) -> None:
         media_url="https://cdn.example.com/video.mp4",
         enrichment_status=EnrichmentStatus.COMPLETE,
         summary_status=EnrichmentStatus.PROCESSING,
-        summary_retry_count=len(SUMMARY_RETRY_DELAYS),
+        summary_retry_count=len(RETRY_DELAYS),
         transcript_status=EnrichmentStatus.COMPLETE,
     )
 
@@ -2315,7 +2316,7 @@ def test_summary_failures_stop_retrying_after_retry_limit(monkeypatch) -> None:
 
     item.refresh_from_db()
     assert item.summary_status == EnrichmentStatus.FAILED
-    assert item.summary_retry_count == len(SUMMARY_RETRY_DELAYS) + 1
+    assert item.summary_retry_count == len(RETRY_DELAYS) + 1
     assert item.summary_retry_at is None
     assert claim_pending_item() is None
 

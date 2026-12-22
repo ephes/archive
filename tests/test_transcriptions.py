@@ -1312,11 +1312,8 @@ def test_worker_claims_a_pending_job_only_when_its_poll_is_due(voxhelm, monkeypa
     from django.utils import timezone
 
     from archive.models import EnrichmentStatus
-    from archive.services import (
-        claim_pending_item,
-        enrich_item_metadata,
-        recover_processing_items,
-    )
+    from archive.services import enrich_item_metadata
+    from archive.work_queue import claim_pending_item, recover_processing_items
 
     item = _claimed_batch_item()
     Item.objects.filter(pk=item.pk).update(transcript_status=EnrichmentStatus.PENDING)
@@ -1371,7 +1368,8 @@ def test_worker_claims_a_pending_job_only_when_its_poll_is_due(voxhelm, monkeypa
 @pytest.mark.django_db
 def test_item_reprocess_keeps_a_running_job_and_polls_it_now(voxhelm) -> None:
     from archive.models import EnrichmentStatus
-    from archive.services import enrich_item_transcript, request_item_reprocess
+    from archive.services import enrich_item_transcript
+    from archive.work_queue import request_item_reprocess
 
     item = _claimed_batch_item()
     assert enrich_item_transcript(item=item) is True

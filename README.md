@@ -445,6 +445,8 @@ data migration; do not change these identity rules independently of stored hashe
 
 ## Development
 
+[docs/architecture.md](docs/architecture.md) describes the modules and how an item is processed.
+
 ```bash
 just install
 just check
@@ -977,7 +979,7 @@ this from the repository root and restart them:
 
 ```bash
 (cd src/django && uv run python manage.py shell -c \
-  'from archive.services import recover_processing_items; print(recover_processing_items())')
+  'from archive.work_queue import recover_processing_items; print(recover_processing_items())')
 ```
 
 Never force recovery while a worker is active.

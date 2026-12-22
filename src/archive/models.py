@@ -32,6 +32,11 @@ class EnrichmentStatus(models.TextChoices):
     FAILED = "failed", "Failed"
 
 
+# An item's processing steps in the order the worker runs them. Each has the fields
+# ``<step>_status`` and ``<step>_error``.
+ITEM_STEPS = ("enrichment", "media_archive", "transcript", "summary", "article_audio")
+ITEM_STEP_STATUS_FIELDS = tuple(f"{step}_status" for step in ITEM_STEPS)
+
 # Shared links often carry long tracking parameters. This is also the longest URL
 # Django's URLValidator accepts.
 MAX_URL_LENGTH = 2048
@@ -329,12 +334,6 @@ class Item(models.Model):
     def has_playable_audio(self) -> bool:
         return bool(self.playback_audio_url)
 
-    @property
-    def has_required_podcast_feed_metadata(self) -> bool:
-        return bool(
-            self.title.strip() and self.short_summary.strip() and self.has_stable_audio_enclosure
-        )
-
     def save(self, *args, **kwargs) -> None:
         update_fields = kwargs.get("update_fields")
         if update_fields is not None:
@@ -361,20 +360,13 @@ class Item(models.Model):
         super().save(*args, **kwargs)
 
     def _processing_started_at_value(self):
-        if self._has_processing_status():
+        if self.has_processing_status():
             return self.processing_started_at or timezone.now()
         return None
 
-    def _has_processing_status(self) -> bool:
+    def has_processing_status(self) -> bool:
         return any(
-            status == EnrichmentStatus.PROCESSING
-            for status in (
-                self.enrichment_status,
-                self.summary_status,
-                self.transcript_status,
-                self.media_archive_status,
-                self.article_audio_status,
-            )
+            getattr(self, field) == EnrichmentStatus.PROCESSING for field in ITEM_STEP_STATUS_FIELDS
         )
 
 

@@ -9,14 +9,14 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-from archive.models import Item
-from archive.services import (
+from archive.models import ITEM_STEP_STATUS_FIELDS, Item
+from archive.services import enrich_item_metadata
+from archive.transcriptions import staging_allowance_seconds
+from archive.work_queue import (
     claim_pending_item,
-    enrich_item_metadata,
     recover_processing_item,
     recover_stale_processing_items,
 )
-from archive.transcriptions import staging_allowance_seconds
 
 
 class ItemProcessingStalled(BaseException):
@@ -164,15 +164,7 @@ class Command(BaseCommand):
                         )
                     continue
                 try:
-                    item.refresh_from_db(
-                        fields=[
-                            "enrichment_status",
-                            "transcript_status",
-                            "media_archive_status",
-                            "summary_status",
-                            "article_audio_status",
-                        ]
-                    )
+                    item.refresh_from_db(fields=ITEM_STEP_STATUS_FIELDS)
                 except Item.DoesNotExist:
                     self.stdout.write(f"Retired deleted item {item.pk}: enrichment pass.")
                     continue

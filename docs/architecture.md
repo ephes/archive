@@ -1,0 +1,42 @@
+# Architecture
+
+Where to find what in `src/archive`, and the plan of the December 2026 refactoring.
+Behaviour, configuration and operations are described in the [README](../README.md).
+
+## An item's way through the archive
+
+1. **Capture**: `views` (form and API) build an item, `classification` decides its kind,
+   `capture` stores it unless the same link was just shared.
+2. **Queue** (`work_queue`): the item table is the queue. The module finds eligible items,
+   claims them for the worker, returns abandoned claims and re-queues items for the admin
+   action. Each step's eligibility exists as SQL (to find rows) and in Python (to decide
+   which steps start); the two stand together there.
+3. **Steps** (`services`): the worker command `run_metadata_worker` runs the steps of a
+   claimed item in the order of `models.ITEM_STEPS`: metadata, media archival, transcript,
+   summary, article audio. Each step works on a snapshot outside a transaction, then locks
+   the row and publishes only if its inputs and its claim are unchanged.
+4. **Step fields** (`step_state`): every rule for the status, error, retry and job fields
+   lives here: preparing a new item, settling a step that has nothing to do, reacting to a
+   new kind or source. These functions only change the item in memory and return the changed
+   field names; whoever holds the row lock saves them.
+5. **The work itself**: `metadata`, `media_archival`, `transcriptions`, `summaries` and
+   `article_audio` talk to other servers. They know nothing about statuses and retries.
+6. **Reading**: `views` and `weeks` serve the pages, feeds, week JSON and audio.
+
+`media_storage` owns the reservations and the only deletion path of stored media,
+`processing_health` the outcome counters of the steps.
+
+## Refactoring plan (December 2026)
+
+Behaviour, database schema, stored data, HTTP interfaces and commands stay as they are.
+Every step is complete on its own; the most valuable one comes first.
+
+| Step | Problem | Result | State |
+|---|---|---|---|
+| 1. Step state and queue | `services` (2100 lines, the most frequently changed module) mixed queue, step execution, status rules and calendar weeks. The rule "what does a finished or restarted step look like" existed about fifteen times with hand-kept field lists; every new retry or job field had to be added to all of them. | `step_state`, `work_queue` and `weeks`; `services` only runs steps | done |
+| 2. Media files and downloads | `media_archival` is a library for three other modules, which import its private names. Two modules start the same download child process with separate copies of its protocol. | One module per responsibility: fetching, temporary space, stored files; `media_archival` only archives | planned |
+| 3. Voxhelm jobs | `transcriptions` mixes choosing and loading a source with the batch-job client; `article_audio` repeats the request, error and job-envelope handling. | One client for API requests; batch transcription jobs in their own module | planned |
+| 4. Reading and API | `views` holds pages, feeds, search, public audio and the JSON API. | One module each | planned |
+
+Not planned: splitting the `Item` model or its table (needs a schema change), and the HTML
+parsers in `metadata` and `summaries`, which are long but each has one purpose.

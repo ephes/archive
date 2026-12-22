@@ -14,8 +14,9 @@ import pytest
 from django.core.management import call_command
 from django.utils import timezone
 from test_complete_media_responses import synthetic_public_response  # noqa: F401
+from worker_pass import enrich_pending_items
 
-from archive import article_audio, media_archival, services
+from archive import article_audio, media_archival, services, work_queue
 from archive.article_audio import ArticleAudioGenerationError, ArticleAudioJobUpdate
 from archive.capture import capture_item
 from archive.media_archival import ArchivedAudio, MediaArchivalError, archive_item_audio
@@ -72,7 +73,7 @@ def failing(calls, error, failures, result):
 
 
 def run_pass():
-    services.enrich_pending_items(limit=10)
+    enrich_pending_items(limit=10)
 
 
 def run_due_passes(item, passes=1):
@@ -308,7 +309,7 @@ def test_rows_failed_before_the_retry_fields_stay_untouched(monkeypatch):
         summary_status=Status.COMPLETE,
         article_audio_status=Status.FAILED,
     )
-    assert services.claim_pending_item() is None
+    assert work_queue.claim_pending_item() is None
 
 
 # Metadata retries
@@ -401,7 +402,7 @@ def test_metadata_attempts_are_bounded(monkeypatch, title):
     assert len(calls) == 4
     assert item.enrichment_status == (Status.COMPLETE if title else Status.FAILED)
     assert item.enrichment_error == "HTTP 404"
-    assert services.claim_pending_item() is None
+    assert work_queue.claim_pending_item() is None
 
 
 # Article audio
@@ -485,7 +486,7 @@ def test_failed_article_audio_can_be_started_again(voxhelm, tool, legacy):
         Item.objects.filter(pk=item.pk).update(article_audio_job_id="job-1")
 
     if tool == "admin":
-        services.request_item_reprocess(item)
+        work_queue.request_item_reprocess(item)
     else:
         call_command(
             "reprocess_items", "--ids", str(item.pk), "--only", "article_audio", stdout=StringIO()
@@ -510,7 +511,7 @@ def test_reprocessing_forgets_a_dead_job_while_the_kind_is_provisional(voxhelm, 
         article_audio_status=Status.FAILED,
         article_audio_job_id="job-dead",
     )
-    services.request_item_reprocess(item)
+    work_queue.request_item_reprocess(item)
     assert item.kind == ItemKind.LINK
     run_pass()
     item.refresh_from_db()

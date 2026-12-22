@@ -269,13 +269,6 @@ def normalized_classification_evidence(evidence: dict[str, Any] | None) -> dict[
     return {key: value for key, value in evidence.items() if key != "classified_at"}
 
 
-def select_audio_archive_source_url_from_candidates(
-    candidates: Iterable[MediaCandidate],
-) -> str | None:
-    candidate = select_audio_archive_source_candidate_from_candidates(candidates)
-    return candidate.url if candidate else None
-
-
 def select_video_archive_source_url_from_candidates(
     candidates: Iterable[MediaCandidate],
     *,

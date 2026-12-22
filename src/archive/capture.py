@@ -9,7 +9,7 @@ from django.utils import timezone
 from archive.capture_config import capture_dedupe_seconds
 from archive.capture_identity import capture_url_digest, normalize_capture_url
 from archive.models import Item
-from archive.services import prepare_item_for_enrichment
+from archive.step_state import prepare_item_for_enrichment
 
 
 def capture_item(item: Item) -> tuple[Item, bool]:

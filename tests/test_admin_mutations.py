@@ -14,17 +14,15 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from worker_pass import enrich_pending_items
 
 from archive.article_audio import ArticleAudioJobUpdate
 from archive.media_archival import ArchivedAudio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import (
-    claim_pending_item,
     enrich_item_media_archive,
     enrich_item_summaries,
     enrich_item_transcript,
-    enrich_pending_items,
-    request_item_reprocess,
 )
 from archive.summaries import GeneratedSummary
 from archive.transcriptions import (
@@ -32,6 +30,7 @@ from archive.transcriptions import (
     TranscriptionPending,
     transcription_job_ref,
 )
+from archive.work_queue import claim_pending_item, request_item_reprocess
 
 
 def admin_data(response):
@@ -164,7 +163,7 @@ def test_reprocess_uses_current_media_and_defers_only_retired_names(monkeypatch)
     )
     retired = []
     monkeypatch.setattr(
-        "archive.services.delete_unreferenced_archive_media_paths",
+        "archive.media_storage.delete_unreferenced_archive_media_paths",
         lambda paths, **kwargs: retired.extend(paths),
     )
     request_item_reprocess(stale)
@@ -201,7 +200,7 @@ from django.test import Client
 from django.test.utils import setup_test_environment
 from django.urls import reverse
 from archive.models import Item, ItemKind, EnrichmentStatus
-from archive.services import request_item_reprocess
+from archive.work_queue import request_item_reprocess
 setup_test_environment()
 call_command("migrate", verbosity=0)
 with connections["default"].cursor() as cursor:

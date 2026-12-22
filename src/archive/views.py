@@ -40,7 +40,6 @@ from django.views.generic.edit import CreateView
 from archive.article_audio import store_generated_article_audio
 from archive.capture import capture_item
 from archive.classification import (
-    CURRENT_CLASSIFICATION_ENGINE_VERSION,
     PodcastFeedDecision,
     classify_item,
     podcast_feed_decision_for_item,
@@ -52,15 +51,14 @@ from archive.media_responses import ranged_file_response
 from archive.models import Item, ItemKind, PodcastFeedPolicy
 from archive.processing_health import processing_health_snapshot
 from archive.read_snapshot import snapshot_read_transaction
-from archive.services import (
+from archive.step_state import (
+    OperatorOverrideConflict,
     apply_operator_kind_override,
-    normalize_item_kind_dependent_statuses,
+    apply_quote_classifier_kind,
     set_item_classification,
-    to_week_page,
-    week_bounds,
-    week_page_from_token,
 )
 from archive.transcript_display import split_transcript_for_display
+from archive.weeks import to_week_page, week_bounds, week_page_from_token
 
 logger = logging.getLogger(__name__)
 
@@ -775,7 +773,7 @@ class ItemCreateView(CreateView):
             audio_url=item.audio_url,
             media_url=item.media_url,
         )
-        set_item_classification(item=item, decision=decision)
+        set_item_classification(item, decision)
         item, created = capture_item(item)
         if not created:
             return self.render_to_response(self.get_context_data(form=form, duplicate_item=item))
@@ -909,7 +907,7 @@ def api_create_item(request: HttpRequest) -> JsonResponse:
         audio_url=audio_url,
         media_url=media_url,
     )
-    set_item_classification(item=item, decision=decision)
+    set_item_classification(item, decision)
     item, created = capture_item(item)
     return JsonResponse(
         {
@@ -942,15 +940,13 @@ def api_update_item(request: HttpRequest, pk: int) -> JsonResponse:
             if classification_rule != "quote_classifier" or kind != ItemKind.QUOTE:
                 return JsonResponse({"error": "Invalid classification_rule"}, status=400)
             try:
-                update_fields = _apply_api_quote_classifier_kind(item=item)
-            except ValueError as exc:
-                if str(exc) == "operator_override_conflict":
-                    return JsonResponse({"error": "Item has an operator override"}, status=409)
-                raise
+                update_fields = apply_quote_classifier_kind(item)
+            except OperatorOverrideConflict:
+                return JsonResponse({"error": "Item has an operator override"}, status=409)
         else:
-            update_fields = apply_operator_kind_override(item=item, kind=kind)
+            update_fields = apply_operator_kind_override(item, kind)
         if update_fields:
-            item.save(update_fields=sorted(set(update_fields)))
+            item.save(update_fields=update_fields)
 
     return JsonResponse(
         {
@@ -959,30 +955,6 @@ def api_update_item(request: HttpRequest, pk: int) -> JsonResponse:
             "kind_display": item.get_kind_display(),
         }
     )
-
-
-def _apply_api_quote_classifier_kind(*, item: Item) -> list[str]:
-    update_fields: list[str] = []
-    if item.kind != ItemKind.QUOTE:
-        item.kind = ItemKind.QUOTE
-        update_fields.append("kind")
-    if item.classification_rule == "operator_override":
-        raise ValueError("operator_override_conflict")
-    if item.classification_rule != "quote_classifier":
-        item.classification_rule = "quote_classifier"
-        update_fields.append("classification_rule")
-    if item.classification_engine_version != CURRENT_CLASSIFICATION_ENGINE_VERSION:
-        item.classification_engine_version = CURRENT_CLASSIFICATION_ENGINE_VERSION
-        update_fields.append("classification_engine_version")
-    evidence = (
-        item.classification_evidence if isinstance(item.classification_evidence, dict) else {}
-    )
-    next_evidence = {**evidence, "quote_classifier": {"kind": ItemKind.QUOTE}}
-    if item.classification_evidence != next_evidence:
-        item.classification_evidence = next_evidence
-        update_fields.append("classification_evidence")
-    normalize_item_kind_dependent_statuses(item=item, update_fields=update_fields)
-    return update_fields
 
 
 def _podcast_enclosure_attributes(

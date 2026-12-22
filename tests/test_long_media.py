@@ -873,7 +873,8 @@ def test_batch_job_age_limit_grows_with_the_recording_size(settings, age, still_
         transcript_job_ref="ref-1",
         transcript_job_submitted_at=timezone.now() - timedelta(seconds=age),
     )
-    from archive.services import TRANSCRIPT_JOB_FIELDS, TRANSCRIPT_SOURCE_FIELDS, _result_state
+    from archive.services import TRANSCRIPT_SOURCE_FIELDS, _result_state
+    from archive.step_state import TRANSCRIPT_JOB_FIELDS
 
     result_state = _result_state(
         item, "transcript", (*TRANSCRIPT_SOURCE_FIELDS, *TRANSCRIPT_JOB_FIELDS)

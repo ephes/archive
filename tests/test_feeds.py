@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from archive.models import Item, ItemKind, PodcastFeedPolicy
-from archive.services import to_week_page, week_page_from_token
+from archive.weeks import to_week_page, week_page_from_token
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 ITUNES_NS = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}

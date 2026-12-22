@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.core.files.storage import storages
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError, router, transaction
 from django.db.models import Q
+
+logger = logging.getLogger(__name__)
 
 ARCHIVE_MEDIA_STORAGE_ALIAS = "archive_media"
 LOCKED_ARCHIVE_MEDIA_STORAGE_ALIAS = "archive_media_locked"
@@ -97,6 +101,26 @@ def delete_unreferenced_archive_media_paths(
             raise
         raise ArchiveMediaDeletionError(tuple(deleted_paths)) from exc
     return deleted_paths
+
+
+def schedule_retired_source_media_cleanup(item, paths: tuple[str, ...]) -> None:
+    """Delete media the item no longer references once its row change has committed."""
+    if not paths:
+        return
+    using = item._state.db or router.db_for_write(type(item), instance=item)
+    transaction.on_commit(
+        partial(_cleanup_retired_source_media, paths, using=using),
+        using=using,
+    )
+
+
+def _cleanup_retired_source_media(paths: tuple[str, ...], *, using: str) -> None:
+    try:
+        delete_unreferenced_archive_media_paths(paths, using=using)
+    except Exception:
+        # The row change has committed; retain objects for reference-safe recovery.
+        # Never log storage exceptions or paths, which may contain private data.
+        logger.warning("Retired source media cleanup failed; retry the orphan sweep.")
 
 
 def referenced_archive_media_paths() -> set[str]:

@@ -18,7 +18,7 @@ from archive.classification import (
     selected_media_from_evidence,
 )
 from archive.models import Item
-from archive.services import (
+from archive.step_state import (
     describe_item_downstream_normalization,
     normalize_item_downstream_state,
     set_item_classification,
@@ -274,11 +274,11 @@ class Command(BaseCommand):
             for description in change_descriptions:
                 lines.append(f"  - {description}")
             if options["apply"]:
-                update_fields = set_item_classification(item=item, decision=decision)
+                update_fields = set_item_classification(item, decision)
                 if options["normalize_downstream"]:
-                    normalize_item_downstream_state(item=item, update_fields=update_fields)
+                    update_fields += normalize_item_downstream_state(item)
                 if update_fields:
-                    item.save(update_fields=sorted(set(update_fields)))
+                    item.save(update_fields=update_fields)
         else:
             lines.append(f"UNCHANGED item {item.pk}: {diagnostic_origin(item.original_url)}")
             lines.append(
@@ -435,5 +435,5 @@ class Command(BaseCommand):
         preview = Item()
         for field in item._meta.concrete_fields:
             setattr(preview, field.attname, getattr(item, field.attname))
-        set_item_classification(item=preview, decision=decision, update_fields=[])
+        set_item_classification(preview, decision)
         return preview

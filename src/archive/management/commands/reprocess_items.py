@@ -10,24 +10,15 @@ from django.utils import timezone
 
 from archive.media_archival import can_archive_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
-from archive.services import summary_generation_needed
+from archive.step_state import clean_step, summary_generation_needed
 from archive.transcriptions import can_transcribe_item
+from archive.work_queue import IN_FLIGHT
 
 STEPS = ("summary", "media_archive", "transcript", "article_audio")
 MAX_SELECTED_ITEMS = 10_000
 HOLD_ARTICLE_AUDIO_ERROR = (
     "Held by reprocess_items --hold-article-audio; "
     "release with reprocess_items --only article_audio"
-)
-STATUS_FIELDS = (
-    "enrichment_status",
-    "summary_status",
-    "transcript_status",
-    "media_archive_status",
-    "article_audio_status",
-)
-IN_FLIGHT = Q(
-    *(Q(**{field: EnrichmentStatus.PROCESSING}) for field in STATUS_FIELDS), _connector=Q.OR
 )
 
 
@@ -233,7 +224,7 @@ class Command(BaseCommand):
 
 
 def _skip_reason(item: Item, step: str, *, regenerate: bool = False) -> str:
-    if any(getattr(item, field) == EnrichmentStatus.PROCESSING for field in STATUS_FIELDS):
+    if item.has_processing_status():
         return "the worker is processing it, try again later"
     status = getattr(item, f"{step}_status")
     if step == "transcript" and regenerate and status == EnrichmentStatus.COMPLETE:
@@ -319,24 +310,17 @@ def _requeue(
                 .update(
                     transcript="",
                     transcript_generated=False,
-                    transcript_status=EnrichmentStatus.PENDING,
-                    transcript_error="",
                     transcript_retry_count=0,
                     # Transcribe afresh: never resume an earlier batch job.
-                    transcript_job_id="",
-                    transcript_job_ref="",
-                    transcript_job_submitted_at=None,
-                    transcript_poll_at=None,
+                    **clean_step("transcript", EnrichmentStatus.PENDING),
                 )
             )
         elif step == "article_audio":
             updated = failed_step.update(
-                article_audio_status=EnrichmentStatus.PENDING,
-                article_audio_error="",
                 article_audio_retry_count=0,
                 # Synthesize again: rows failed by older releases still name their dead job.
                 article_audio_job_id="",
-                article_audio_poll_at=None,
+                **clean_step("article_audio", EnrichmentStatus.PENDING),
             )
         else:
             # A failed step with retries left and a due retry time is how the worker

@@ -49,7 +49,6 @@ logger = logging.getLogger(__name__)
 CHUNK_SIZE = 1024 * 1024
 DEFAULT_AUDIO_CONTENT_TYPE = "audio/mpeg"
 DEFAULT_EXTRACTED_AUDIO_SUFFIX = ".mp3"
-AMBIGUOUS_AUDIO_SUFFIXES = {".webm"}
 YTDLP_AUDIO_ONLY_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=mp4]/bestaudio"
 AUDIO_CONTENT_TYPE_SUFFIXES = {
     "audio/aac": ".aac",
@@ -1031,15 +1030,6 @@ class _BoundedFile(io.RawIOBase):
             view[filled : filled + len(data)] = data
             filled += len(data)
         return filled
-
-
-def _looks_like_audio_url(url: str) -> bool:
-    suffix = _detect_audio_suffix(url=url, content_type="")
-    return bool(suffix and suffix not in AMBIGUOUS_AUDIO_SUFFIXES)
-
-
-def _looks_like_ambiguous_audio_url(url: str) -> bool:
-    return _detect_audio_suffix(url=url, content_type="") in AMBIGUOUS_AUDIO_SUFFIXES
 
 
 def _looks_like_direct_video_url(url: str) -> bool:

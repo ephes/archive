@@ -11,10 +11,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from archive.admin import ItemAdmin
-from archive.classification import CURRENT_CLASSIFICATION_ENGINE_VERSION
+from archive.classification import CURRENT_CLASSIFICATION_ENGINE_VERSION, infer_kind
 from archive.forms import ItemForm
 from archive.models import EnrichmentStatus, Item, ItemKind, PodcastFeedPolicy
-from archive.services import infer_kind
 
 
 @pytest.mark.django_db

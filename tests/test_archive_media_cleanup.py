@@ -526,7 +526,7 @@ def test_disappearing_storage_subtree_aborts_before_delete(monkeypatch):
 @pytest.mark.django_db(transaction=True)
 def test_kind_change_cleanup_failure_preserves_committed_outcome(monkeypatch, caplog):
     from archive.models import ItemKind
-    from archive.services import request_item_reprocess
+    from archive.work_queue import request_item_reprocess
 
     audio_path = "items/kind-change/private-audio.mp3"
     video_path = "items/kind-change/private-video.mp4"

@@ -10,13 +10,10 @@ from archive.classification import (
     selected_media_from_evidence,
 )
 from archive.forms import ItemAdminForm
+from archive.media_storage import schedule_retired_source_media_cleanup
 from archive.models import Item
-from archive.services import (
-    ReprocessItemDisappeared,
-    describe_item_downstream_normalization,
-    request_item_reprocess,
-    schedule_retired_source_media_cleanup,
-)
+from archive.step_state import describe_item_downstream_normalization
+from archive.work_queue import ReprocessItemDisappeared, request_item_reprocess
 
 REPROCESS_PAGE_SIZE = 200
 
@@ -149,7 +146,7 @@ class ItemAdmin(admin.ModelAdmin):
                     except ReprocessItemDisappeared:
                         disappeared += 1
                         continue
-                    if item._has_processing_status():
+                    if item.has_processing_status():
                         skipped += 1
                     else:
                         count += 1

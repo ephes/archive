@@ -6,7 +6,7 @@ import pytest
 from django.utils import timezone
 from test_attempt_ownership import idle_item
 
-from archive import services, views
+from archive import services, views, work_queue
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, ProcessingEvent
 from archive.summaries import GeneratedSummary
@@ -204,8 +204,8 @@ def test_rss_replaces_forbidden_xml_characters_without_changing_stored_text(clie
 def test_recovered_attempt_cannot_change_a_newer_settled_failure(monkeypatch, stage):
     old = attempt(stage)
     old_started_at = old.processing_started_at
-    assert services.recover_processing_item(old.pk, expected_started_at=old_started_at) == 1
-    newer = services.claim_pending_item()
+    assert work_queue.recover_processing_item(old.pk, expected_started_at=old_started_at) == 1
+    newer = work_queue.claim_pending_item()
     assert newer.pk == old.pk
     assert newer.processing_started_at != old_started_at
     generator, enrich = STAGE_CALLS[stage]

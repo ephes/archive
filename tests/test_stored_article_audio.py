@@ -278,7 +278,7 @@ def test_worker_copy_failure_retains_complete_artifact_then_lazy_retry(
     client, article, voxhelm, monkeypatch, caplog
 ):
     from archive.article_audio import urlopen
-    from archive.services import request_item_reprocess
+    from archive.work_queue import request_item_reprocess
 
     article.article_audio_artifact_path = ""
     article.article_audio_status = EnrichmentStatus.PENDING

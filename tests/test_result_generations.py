@@ -4,7 +4,7 @@ import pytest
 from django.utils import timezone
 from test_attempt_ownership import idle_item
 
-from archive import services
+from archive import services, work_queue
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, ProcessingEvent
 from archive.summaries import GeneratedSummary
@@ -156,8 +156,8 @@ def test_recovered_result_cannot_publish_over_reclaimed_attempt(monkeypatch, sta
     newer = []
 
     def generate(*args, **kwargs):
-        assert services.recover_processing_item(item.pk, expected_started_at=old_stamp) == 1
-        claim = services.claim_pending_item()
+        assert work_queue.recover_processing_item(item.pk, expected_started_at=old_stamp) == 1
+        claim = work_queue.claim_pending_item()
         assert claim is not None and claim.pk == item.pk
         assert claim.processing_started_at != old_stamp
         if settle_new:

@@ -50,6 +50,9 @@
   attempt.
 - Save admin edits while a transcript or article-audio job is running; the next status request
   time no longer counts as a change to the item.
+- Keep the status rules of the processing steps and the worker's queue in their own modules
+  (`step_state`, `work_queue`), and describe the code in `docs/architecture.md`. No change in
+  behaviour.
 
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a

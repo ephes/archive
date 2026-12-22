@@ -24,7 +24,7 @@ def test_limit_rejected_before_database_or_storage_work(
     def unexpected(*args, **kwargs):
         pytest.fail("invalid limit reached storage")
 
-    monkeypatch.setattr("archive.services.delete_unreferenced_archive_media_paths", unexpected)
+    monkeypatch.setattr("archive.media_storage.delete_unreferenced_archive_media_paths", unexpected)
     with django_assert_num_queries(0), pytest.raises(CommandError, match="strictly positive"):
         call_command(
             "reclassify_items",

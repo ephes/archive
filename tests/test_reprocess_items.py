@@ -16,7 +16,8 @@ from archive.management.commands.reprocess_items import (
     parse_item_ids,
 )
 from archive.models import EnrichmentStatus, Item, ItemKind
-from archive.services import claim_pending_item, enrich_item_article_audio
+from archive.services import enrich_item_article_audio
+from archive.work_queue import claim_pending_item
 
 pytestmark = pytest.mark.django_db
 

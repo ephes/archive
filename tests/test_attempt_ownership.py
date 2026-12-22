@@ -12,7 +12,7 @@ from django.core.files.storage import storages
 from django.db import connection, connections
 from django.utils import timezone
 
-from archive import services
+from archive import services, work_queue
 from archive.article_audio import ArticleAudioJobUpdate
 from archive.media_archival import ArchivedAudio, save_reserved_media_file
 from archive.models import EnrichmentStatus as Status
@@ -32,7 +32,7 @@ def idle_item(**kwargs):
 def other_worker_claim():
     def claim():
         try:
-            row = services.claim_pending_item()
+            row = work_queue.claim_pending_item()
             return row.pk if row else None
         finally:
             connections.close_all()
@@ -52,14 +52,16 @@ def test_claim_skips_item_with_any_inflight_stage(stage):
     assert other_worker_claim() == independent.pk
     assert other_worker_claim() is None
     assert (
-        services.recover_stale_processing_items(stale_before=timezone.now() - timedelta(days=1))
+        work_queue.recover_stale_processing_items(stale_before=timezone.now() - timedelta(days=1))
         == 0
     )
     assert (
-        services.recover_stale_processing_items(stale_before=timezone.now() + timedelta(seconds=1))
+        work_queue.recover_stale_processing_items(
+            stale_before=timezone.now() + timedelta(seconds=1)
+        )
         == 2
     )
-    assert services.claim_pending_item() is not None
+    assert work_queue.claim_pending_item() is not None
 
 
 def test_claim_takes_retry_clock_after_sqlite_writer_admission(tmp_path):
@@ -76,7 +78,7 @@ from django.core.management import call_command
 from django.db import connections, transaction
 
 from archive.models import EnrichmentStatus as Status, Item
-from archive.services import claim_pending_item
+from archive.work_queue import claim_pending_item
 
 call_command("migrate", verbosity=0)
 before = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -140,7 +142,7 @@ assert clock.call_count == 2
 @pytest.mark.parametrize("handoff", [False, True])
 def test_new_stage_is_acquired_or_left_with_its_new_owner(monkeypatch, handoff):
     item = idle_item(enrichment_status=Status.PENDING, transcript_status=Status.PENDING)
-    claimed = services.claim_pending_item()
+    claimed = work_queue.claim_pending_item()
     assert claimed.pk == item.pk
     calls = []
 
@@ -322,7 +324,7 @@ def test_claim_timestamps_ownership_after_waiting_for_selected_row(monkeypatch):
 
     monkeypatch.setattr(services.timezone, "now", lambda: clock)
     with connection.execute_wrapper(delayed_claim_query):
-        claimed = services.claim_pending_item()
+        claimed = work_queue.claim_pending_item()
 
     assert claimed is not None and claimed.pk == item.pk
     assert claimed.processing_started_at == acquired_at
@@ -330,5 +332,6 @@ def test_claim_timestamps_ownership_after_waiting_for_selected_row(monkeypatch):
     assert item.processing_started_at == acquired_at
     assert item.enrichment_status == item.summary_status == Status.PROCESSING
     assert (
-        services.recover_stale_processing_items(stale_before=acquired_at - timedelta(hours=1)) == 0
+        work_queue.recover_stale_processing_items(stale_before=acquired_at - timedelta(hours=1))
+        == 0
     )

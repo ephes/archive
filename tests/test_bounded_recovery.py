@@ -4,7 +4,7 @@ import pytest
 from django.utils import timezone
 from test_attempt_ownership import STAGES, idle_item
 
-from archive import services
+from archive import work_queue
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item
 
@@ -34,7 +34,7 @@ def test_stale_recovery_is_bounded_ordered_and_resumable():
         *sorted([*stale, boundary], key=lambda row: (row.processing_started_at, row.pk)),
     ]
     for batch, remaining in enumerate((107, 7, 0)):
-        assert services.recover_stale_processing_items(stale_before=cutoff) == min(
+        assert work_queue.recover_stale_processing_items(stale_before=cutoff) == min(
             100, 207 - batch * 100
         )
         assert (
@@ -53,7 +53,7 @@ def test_stale_recovery_is_bounded_ordered_and_resumable():
                 is row.article_audio_poll_at
                 is None
             )
-    assert services.recover_stale_processing_items(stale_before=cutoff) == 0
+    assert work_queue.recover_stale_processing_items(stale_before=cutoff) == 0
     fresh.refresh_from_db()
     legacy.refresh_from_db()
     assert fresh.processing_started_at == cutoff + timedelta(microseconds=1)
@@ -70,7 +70,7 @@ def test_stale_recovery_does_not_reset_a_reclaimed_attempt(monkeypatch, legacy):
     )
     if legacy:
         Item.objects.filter(pk=row.pk).update(processing_started_at=None)
-    recover = services._recover_processing_items
+    recover = work_queue._recover_processing_items
     interleaved = []
     replacement = cutoff - timedelta(hours=1)  # Still stale, but a different attempt.
 
@@ -79,8 +79,8 @@ def test_stale_recovery_does_not_reset_a_reclaimed_attempt(monkeypatch, legacy):
         Item.objects.filter(pk=row.pk).update(processing_started_at=replacement)
         return recover(query)
 
-    monkeypatch.setattr(services, "_recover_processing_items", reclaim)
-    assert services.recover_stale_processing_items(stale_before=cutoff) == 0
+    monkeypatch.setattr(work_queue, "_recover_processing_items", reclaim)
+    assert work_queue.recover_stale_processing_items(stale_before=cutoff) == 0
     assert interleaved == [True]
     row.refresh_from_db()
     assert row.processing_started_at == replacement

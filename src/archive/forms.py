@@ -7,12 +7,12 @@ from django.core.exceptions import ValidationError
 from django.forms import CharField, HiddenInput, ModelForm, Textarea
 
 from archive.media_archival import archive_media_source
+from archive.media_storage import schedule_retired_source_media_cleanup
 from archive.models import EnrichmentStatus, Item
-from archive.services import (
+from archive.step_state import (
     apply_operator_kind_override,
     normalize_item_kind_dependent_statuses,
     reset_item_archive_for_source_change,
-    schedule_retired_source_media_cleanup,
 )
 
 # Every status request for a running job moves these, about once a minute.
@@ -84,15 +84,15 @@ class ItemForm(ModelForm):
             item.transcript_status = EnrichmentStatus.COMPLETE
             item.transcript_error = ""
         if "kind" in self.changed_data:
-            apply_operator_kind_override(item=item, kind=item.kind)
+            apply_operator_kind_override(item, item.kind)
         # Original URL, kind, audio URL and media URL all feed source selection.
         source_changed = not is_new and archive_media_source(item) != self._initial_media_source
         if source_changed:
-            retired_paths = reset_item_archive_for_source_change(item=item)
+            retired_paths, _ = reset_item_archive_for_source_change(item)
             if retired_paths:
                 self.retired_archive_media_paths = retired_paths
         if is_new:
-            normalize_item_kind_dependent_statuses(item=item)
+            normalize_item_kind_dependent_statuses(item)
 
         if commit:
             item.save()

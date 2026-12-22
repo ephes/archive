@@ -1676,8 +1676,15 @@ retry counters or polling state. A newer result, source/classification edit, job
 processing pass supersedes the old failure; its diagnostic remains in worker logs.
 Claimed failures require an exact processing timestamp match, including after a
 newer pass has settled. Unclaimed calls for the same unchanged source serialize
-retry increments from the current row. Superseded failures return success as no-ops
-and do not update processing-health counters.
+retry increments from the current row. Superseded failures return success, record no
+error or retry and do not update processing-health counters. If the attempt still holds the
+step and only its inputs changed, for example because the item was edited meanwhile, the
+step goes back to `pending` and runs again with the new input; the same applies to
+superseded media and article-audio results. A speech job whose status request
+overlaps an edit of the text is dropped, so the next run submits the new text; after an edit
+between two status requests the job is kept. At a service that may charge, a failed
+transcription or speech submission stays the one attempt if the edit left its audio or text
+unchanged.
 
 Authenticated create/PATCH endpoints return the normal `400 Invalid JSON` response
 when decoding exhausts Python's nesting limit, without echoing request bodies.

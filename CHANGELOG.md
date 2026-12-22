@@ -50,6 +50,9 @@
   attempt.
 - Save admin edits while a transcript or article-audio job is running; the next status request
   time no longer counts as a change to the item.
+- Run a step again right away when the item was edited while the step was running and then failed
+  (summary, transcript, media archival, article audio), or when the edit made a finished download
+  or speech job outdated. The item used to stay in `processing` for more than four hours.
 - Keep the status rules of the processing steps and the worker's queue in their own modules
   (`step_state`, `work_queue`), and describe the code in `docs/architecture.md`. No change in
   behaviour.

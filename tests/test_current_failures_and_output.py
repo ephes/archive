@@ -7,12 +7,15 @@ from django.utils import timezone
 from test_attempt_ownership import idle_item
 
 from archive import services, views, work_queue
+from archive.article_audio import ArticleAudioJobUpdate
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, ProcessingEvent
 from archive.summaries import GeneratedSummary
 
 pytestmark = pytest.mark.django_db(transaction=True)
 HEADERS = {"Authorization": "Bearer test-api-token"}
+FREE = "http://voxhelm.example.ts.net:8787/v1"
+PAID = "https://api.openai.com/v1"
 STAGE_CALLS = {
     "summary": ("generate_item_summaries", services.enrich_item_summaries),
     "transcript": ("generate_item_transcript", services.enrich_item_transcript),
@@ -32,7 +35,8 @@ def attempt(stage):
 
 @pytest.mark.parametrize("stage", STAGE_CALLS)
 @pytest.mark.parametrize("change", ["success", "source", "attempt", "input"])
-def test_stale_failure_preserves_current_state(monkeypatch, stage, change):
+def test_stale_failure_preserves_current_state(monkeypatch, settings, stage, change):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = FREE
     item = attempt(stage)
     updates = {"original_url": "https://example.test/changed"}
     if change == "success":
@@ -82,10 +86,104 @@ def test_stale_failure_preserves_current_state(monkeypatch, stage, change):
     item.refresh_from_db()
     assert snapshot
     assert not ProcessingEvent.objects.filter(item_id=item.pk).exists()
-    for field in (*updates, f"{stage}_error", f"{stage}_status"):
+    for field in (*updates, f"{stage}_error"):
         assert getattr(item, field) == getattr(snapshot[0], field)
+    if change in {"source", "input"}:
+        # The attempt still holds the step: run it again with the new input right away.
+        assert getattr(item, f"{stage}_status") == Status.PENDING
+        assert item.processing_started_at is None
+    else:
+        assert getattr(item, f"{stage}_status") == getattr(snapshot[0], f"{stage}_status")
     if stage in {"summary", "media_archive"}:
         assert getattr(item, f"{stage}_retry_count") == 0
+
+
+@pytest.mark.parametrize("outcome", ["exception", "failed"])
+@pytest.mark.parametrize("change", ["media_url", "notes", "input"])
+@pytest.mark.parametrize("stage", ["transcript", "article_audio"])
+def test_paid_attempt_counts_unless_its_input_changed(
+    monkeypatch, settings, stage, change, outcome
+):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = PAID
+    item = attempt(stage)
+    Item.objects.filter(pk=item.pk).update(long_summary="Spoken text")
+    item.refresh_from_db()
+    updates = {
+        # Neither the audio to transcribe nor the text to speak depends on these.
+        "media_url": {"media_url": "https://example.test/page"},
+        "notes": {"notes": "Edited"},
+        "input": {
+            "transcript": {"audio_url": "https://example.test/other.mp3"},
+            "article_audio": {"long_summary": "Other text"},
+        }[stage],
+    }[change]
+
+    def fail(**kwargs):
+        Item.objects.filter(pk=item.pk).update(**updates)
+        if outcome == "failed" and stage == "article_audio":
+            return ArticleAudioJobUpdate("job", "failed", error_message="request failed")
+        raise OSError("request failed")
+
+    generator, enrich = STAGE_CALLS[stage]
+    monkeypatch.setattr(services, generator, fail)
+    enrich(item)
+    item.refresh_from_db()
+    expected = (Status.FAILED, 1, "request failed")
+    if change == "input":
+        expected = (Status.PENDING, 0, "")
+    assert (
+        getattr(item, f"{stage}_status"),
+        getattr(item, f"{stage}_retry_count"),
+        getattr(item, f"{stage}_error"),
+    ) == expected
+    assert item.processing_started_at is None
+
+
+@pytest.mark.parametrize("stage", STAGE_CALLS)
+def test_unclaimed_failure_does_not_restart_a_finished_step(monkeypatch, settings, stage):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = FREE
+    item = attempt(stage)
+    Item.objects.filter(pk=item.pk).update(
+        **{f"{stage}_status": Status.COMPLETE}, processing_started_at=None
+    )
+    item.refresh_from_db()
+
+    def fail(**kwargs):
+        Item.objects.filter(pk=item.pk).update(original_url="https://example.test/changed")
+        raise OSError("old attempt failed")
+
+    generator, enrich = STAGE_CALLS[stage]
+    monkeypatch.setattr(services, generator, fail)
+    enrich(item)
+    item.refresh_from_db()
+    assert item.original_url == "https://example.test/changed"
+    assert getattr(item, f"{stage}_status") == Status.COMPLETE
+
+
+def test_text_edited_while_polling_is_spoken_by_a_new_job(monkeypatch, settings):
+    settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = PAID
+    item = attempt("article_audio")
+    Item.objects.filter(pk=item.pk).update(
+        article_audio_job_id="old-job", article_audio_retry_count=1
+    )
+    item.refresh_from_db()
+    requests = []
+
+    def generate(item, timeout):
+        requests.append((item.article_audio_job_id, item.short_summary))
+        if len(requests) == 1:
+            Item.objects.filter(pk=item.pk).update(short_summary="New text")
+            return ArticleAudioJobUpdate("old-job", "succeeded", "/old.mp3")
+        return ArticleAudioJobUpdate("new-job", "queued")
+
+    monkeypatch.setattr(services, "generate_item_article_audio", generate)
+    services.enrich_item_article_audio(item)
+    claimed = work_queue.claim_pending_item()
+    assert claimed is not None and claimed.article_audio_status == Status.PROCESSING
+    services.enrich_item_article_audio(claimed)
+    item.refresh_from_db()
+    assert requests == [("old-job", "Article text"), ("", "New text")]
+    assert (item.article_audio_job_id, item.article_audio_generated) == ("new-job", False)
 
 
 @pytest.mark.parametrize("stage", ["summary", "media_archive"])

@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from archive.article_audio import (
     ArticleAudioGenerationError,
+    build_article_audio_script,
     generate_item_article_audio,
     store_generated_article_audio,
 )
@@ -135,14 +136,42 @@ def _current_result(item: Item, stage: str, expected: dict) -> bool:
 
 
 def _requeue_superseded_attempt(item: Item, stage: str, expected: dict) -> None:
-    """Run the step again if this attempt still holds it but its inputs changed."""
+    """Run the step again if this attempt still holds it but its inputs changed.
+
+    Otherwise the item would stay in processing, and out of the queue, until the
+    worker's stale-processing window ends.
+    """
     status = f"{stage}_status"
     if (
-        getattr(item, status) == expected[status]
-        and item.processing_started_at == expected["processing_started_at"]
+        getattr(item, status) != EnrichmentStatus.PROCESSING
+        or expected[status] != EnrichmentStatus.PROCESSING
+        or item.processing_started_at is None
+        or item.processing_started_at != expected["processing_started_at"]
     ):
-        setattr(item, status, EnrichmentStatus.PENDING)
-        item.save(using=_database(item), update_fields=[status])
+        return
+    values: dict[str, object] = {status: EnrichmentStatus.PENDING}
+    if (
+        stage == "article_audio"
+        and item.article_audio_job_id == expected["article_audio_job_id"]
+        and _speech_input_changed(item, expected)
+    ):
+        # The job reads the old text aloud, and its failed status requests say nothing
+        # about the new text: the next pass submits that.
+        values |= {
+            "article_audio_job_id": "",
+            "article_audio_poll_at": None,
+            "article_audio_retry_count": 0,
+        }
+    item.save(using=_database(item), update_fields=set_fields(item, values))
+
+
+def _speech_input_changed(item: Item, expected: dict) -> bool:
+    """Whether an edit changed the stored text to speak, or the page to read it from."""
+    fields = ("original_url", "kind", "title", "short_summary", "long_summary", "notes")
+    before = Item(**{field: expected[field] for field in fields})
+    return item.original_url != before.original_url or build_article_audio_script(
+        item
+    ) != build_article_audio_script(before)
 
 
 def enrich_item_metadata(
@@ -292,6 +321,7 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
         item, "transcript", (*TRANSCRIPT_SOURCE_FIELDS, *TRANSCRIPT_JOB_FIELDS)
     )
     failure_state = _failure_state(item, "transcript")
+    audio_ref = transcription_job_ref(item)
     captured = (item.transcript, item.transcript_generated)
     stored_job = _stored_transcript_job(item)
     try:
@@ -321,6 +351,7 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
             # The service itself gave up on a failed job, so the archive does not insist.
             retry=not isinstance(exc, TranscriptionJobFailed),
             api_called=getattr(exc, "api_called", True),
+            audio_ref=audio_ref,
         )
 
     with transaction.atomic(using=using):
@@ -491,7 +522,7 @@ def enrich_item_media_archive(item: Item, timeout: int = 300) -> bool:
         # A durable boundary prevents a caller from rolling back after publication.
         with transaction.atomic(using=using, durable=True):
             _lock_and_refresh(item, using)
-            published = _item_state(item, captured) == captured
+            published = _current_result(item, "media_archive", captured)
             if published:
                 update_fields = set_fields(item, media_values)
                 update_fields += _requeue_transcript_for_archived_media(item)
@@ -575,14 +606,14 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
         logger.exception("Article audio generation failed for item %s", item.pk)
         return _mark_article_audio_failure(item, str(exc), expected=captured, retry=retry)
 
+    if not update.is_complete and not update.is_pending:
+        return _mark_article_audio_failure(
+            item, update.error_message, expected=captured, retry=False
+        )
     with transaction.atomic(using=using):
         _lock_and_refresh(item, using)
-        if _item_state(item, captured) != captured:
+        if not _current_result(item, "article_audio", captured):
             return True
-        if not update.is_complete and not update.is_pending:
-            return _mark_article_audio_failure(
-                item, update.error_message, expected=captured, retry=False
-            )
         values = {
             "article_audio_job_id": update.job_id,
             "article_audio_error": "",
@@ -714,25 +745,31 @@ def _failure_state(item: Item, stage: str) -> dict:
     return _result_state(item, stage, (*SOURCE_VERSION_FIELDS, *_FAILURE_FIELDS[stage]))
 
 
-def _refresh_current_failure(item: Item, stage: str, expected: dict) -> bool:
-    """Called inside the failure transaction; preserve newer work and edits."""
-    fields = (*SOURCE_VERSION_FIELDS, *_FAILURE_FIELDS[stage])
+def _refresh_current_failure(
+    item: Item, stage: str, expected: dict, *, fields: tuple[str, ...] | None = None
+) -> bool:
+    """Called inside the failure transaction; preserve newer work and edits.
+
+    ``fields`` narrows the inputs whose change makes the failure outdated.
+    """
+    if fields is None:
+        fields = (*SOURCE_VERSION_FIELDS, *_FAILURE_FIELDS[stage])
     _lock_and_refresh(item, _database(item))
-    return (
+    if (
         _item_state(item, fields) == {field: expected[field] for field in fields}
         and getattr(item, f"{stage}_status")
         in {expected[f"{stage}_status"], EnrichmentStatus.FAILED}
         and item.processing_started_at == expected["processing_started_at"]
-    )
+    ):
+        return True
+    _requeue_superseded_attempt(item, stage, expected)
+    return False
 
 
 def _mark_metadata_failure(item: Item, error_message: str, *, expected: dict) -> bool:
     using = _database(item)
     with transaction.atomic(using=using):
         if not _refresh_current_failure(item, "enrichment", expected):
-            # Changed inputs retire this failure; requeue the unchanged attempt
-            # like the success path so the stage is not left in PROCESSING.
-            _requeue_superseded_attempt(item, "enrichment", expected)
             return True
         # A shared title keeps the step complete, but the page may still name its media.
         retry_count = item.enrichment_retry_count + 1
@@ -794,12 +831,24 @@ def _mark_media_archive_failure(item: Item, error_message: str, *, expected: dic
 
 
 def _mark_transcript_failure(
-    item: Item, error_message: str, *, expected: dict, retry: bool, api_called: bool
+    item: Item,
+    error_message: str,
+    *,
+    expected: dict,
+    retry: bool,
+    api_called: bool,
+    audio_ref: str,
 ) -> bool:
     free = _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     using = _database(item)
     with transaction.atomic(using=using):
-        if not _refresh_current_failure(item, "transcript", expected):
+        fields = None
+        if api_called and not free:
+            _lock_and_refresh(item, using)
+            if transcription_job_ref(item) == audio_ref:
+                # An edit that leaves the audio alone must not buy a second attempt.
+                fields = ("transcript", "transcript_generated", *TRANSCRIPT_JOB_FIELDS)
+        if not _refresh_current_failure(item, "transcript", expected, fields=fields):
             return True
         record_step_outcome(
             ProcessingStep.TRANSCRIPT, succeeded=False, item_id=item.pk, using=using
@@ -828,7 +877,13 @@ def _mark_article_audio_failure(
 ) -> bool:
     using = _database(item)
     with transaction.atomic(using=using):
-        if not _refresh_current_failure(item, "article_audio", expected):
+        fields = None
+        if not retry:
+            _lock_and_refresh(item, using)
+            if not _speech_input_changed(item, expected):
+                # An edit that leaves the text alone must not buy a second attempt.
+                fields = ("article_audio_job_id", "article_audio_artifact_path")
+        if not _refresh_current_failure(item, "article_audio", expected, fields=fields):
             return True
         record_step_outcome(
             ProcessingStep.ARTICLE_AUDIO, succeeded=False, item_id=item.pk, using=using

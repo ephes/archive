@@ -15,10 +15,12 @@ Behaviour, configuration and operations are described in the [README](../README.
    claimed item in the order of `models.ITEM_STEPS`: metadata, media archival, transcript,
    summary, article audio. Each step works on a snapshot outside a transaction, then locks
    the row and publishes only if its inputs and its claim are unchanged.
-4. **Step fields** (`step_state`): every rule for the status, error, retry and job fields
-   lives here: preparing a new item, settling a step that has nothing to do, reacting to a
-   new kind or source. These functions only change the item in memory and return the changed
-   field names; whoever holds the row lock saves them.
+4. **Step fields** (`step_state`): what a finished, restarted or not needed step looks like,
+   which status a new item starts with, and how a new kind or source resets the steps. These
+   functions only change the item in memory and return the changed field names; whoever holds
+   the row lock saves them. What happens after a failure, after an edit during the attempt and
+   while a job is being polled is decided in `services`, next to the step; when a failed step
+   is due again and how abandoned claims are recovered is decided in `work_queue`.
 5. **The work itself**: `metadata`, `media_archival`, `transcriptions`, `summaries` and
    `article_audio` talk to other servers. They know nothing about statuses and retries.
 6. **Reading**: `views` and `weeks` serve the pages, feeds, week JSON and audio.

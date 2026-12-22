@@ -178,7 +178,7 @@ def test_media_publication_discards_superseded_upload(monkeypatch, change):
         media_url="https://example.test/old.mp4",
         kind=ItemKind.VIDEO,
         archived_video_path="old/video.mp4",
-        media_archive_status=Status.PENDING,
+        media_archive_status=Status.PROCESSING,
     )
     storage = storages["archive_media"]
     storage.save(item.archived_video_path, ContentFile(b"old referenced bytes"))
@@ -207,6 +207,7 @@ def test_media_publication_discards_superseded_upload(monkeypatch, change):
     monkeypatch.setattr(services, "archive_item_audio", download)
     assert services.enrich_item_media_archive(item)
     item.refresh_from_db()
+    assert item.media_archive_status == Status.PENDING
     assert item.archived_audio_path == ("new/audio.mp3" if change == "references" else "")
     assert storage.open(item.archived_video_path).read() == b"old referenced bytes"
     if change == "references":
@@ -252,8 +253,10 @@ def test_synthesis_results_cannot_restore_superseded_state(monkeypatch, state, c
     )
     assert services.enrich_item_article_audio(item)
     item.refresh_from_db()
-    assert item.article_audio_job_id == ("replacement" if change == "job" else "observed")
-    assert item.article_audio_status == (Status.PENDING if change == "job" else Status.PROCESSING)
+    # A job made for the old text is dropped, so that the next pass submits the new text.
+    assert item.article_audio_job_id == ("replacement" if change == "job" else "")
+    assert item.article_audio_status == Status.PENDING
+    assert change == "job" or item.processing_started_at is None
     assert item.article_audio_poll_at == (poll_at if change == "job" else None)
     assert item.article_audio_artifact_path == ""
     assert not item.article_audio_generated
@@ -277,7 +280,7 @@ def test_media_exception_preserves_newer_state(monkeypatch, change):
     monkeypatch.setattr(services, "archive_item_audio", download)
     assert services.enrich_item_media_archive(item)
     item.refresh_from_db()
-    assert item.media_archive_status == Status.PROCESSING
+    assert item.media_archive_status == Status.PENDING
     assert item.media_archive_retry_count == 0
     assert item.media_archive_error == ""
 

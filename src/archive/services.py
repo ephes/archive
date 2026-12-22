@@ -14,11 +14,9 @@ from contextlib import suppress
 from copy import deepcopy
 from datetime import timedelta
 from functools import partial
-from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import router, transaction
-from django.http.request import validate_host
 from django.utils import timezone
 
 from archive.article_audio import (
@@ -73,6 +71,7 @@ from archive.transcriptions import (
     generate_item_transcript,
     transcription_job_ref,
 )
+from archive.upstream_http import is_free_api
 from archive.work_queue import (
     article_audio_ready,
     next_retry_at,
@@ -302,13 +301,13 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     transcription_max_gap_seconds(settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS)
     transcription_max_job_age_seconds(settings.ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS)
     using = _database(item)
-    if item.has_transcript or not can_transcribe_item(item):
+    if item.has_current_transcript or not can_transcribe_item(item):
         captured_skip = _failure_state(item, "transcript")
         with transaction.atomic(using=using):
             _lock_and_refresh(item, using)
             if _item_state(item, captured_skip) != captured_skip:
                 return True
-            if item.has_transcript or not can_transcribe_item(item):
+            if item.has_current_transcript or not can_transcribe_item(item):
                 item.save(
                     using=using,
                     update_fields=set_fields(
@@ -326,7 +325,7 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     stored_job = _stored_transcript_job(item)
     try:
         if stored_job is None:
-            if item.transcript_retry_count and not _is_free_api(
+            if item.transcript_retry_count and not is_free_api(
                 settings.ARCHIVE_TRANSCRIPTION_API_BASE
             ):
                 raise TranscriptionGenerationError(RETRY_MAY_COST)
@@ -361,7 +360,11 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
         values = clean_step("transcript", EnrichmentStatus.COMPLETE)
         values["transcript_retry_count"] = 0
         if (item.transcript, item.transcript_generated) == captured:
-            values |= {"transcript": transcript, "transcript_generated": True}
+            values |= {
+                "transcript": transcript,
+                "transcript_generated": True,
+                "transcript_outdated": False,
+            }
         update_fields = set_fields(item, values)
         if summary_refreshes_from_transcript(item):
             update_fields += set_fields(item, clean_step("summary", EnrichmentStatus.PENDING))
@@ -378,31 +381,21 @@ def _stored_transcript_job(item: Item) -> BatchTranscriptionJob | None:
     return BatchTranscriptionJob(job_id=job_id, job_ref=item.transcript_job_ref)
 
 
-def _is_free_api(base_url: str) -> bool:
-    """Whether the operator lists the API's host as free of charge per request."""
-    try:
-        host = urlsplit(base_url).hostname or ""
-    except ValueError:
-        return False
-    return validate_host(host, settings.ARCHIVE_FREE_API_HOSTS)
-
-
 def _requeue_transcript_for_archived_media(item: Item) -> list[str]:
-    """Transcribe the newly archived file when no earlier attempt produced a transcript.
+    """Transcribe the newly archived file when no earlier attempt produced its transcript.
 
     YouTube pages and large audio files have no transcribable source until then.
     """
-    if item.has_transcript or not can_transcribe_item(item):
+    if item.has_current_transcript or not can_transcribe_item(item):
         return []
     if item.transcript_status not in {EnrichmentStatus.COMPLETE, EnrichmentStatus.FAILED}:
         # Queued, or waiting for a scheduled retry, which will use the archived file.
         return []
-    if (
-        item.transcript_status == EnrichmentStatus.FAILED
-        and item.transcript_retry_count
-        and not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
+    attempted = item.transcript_status == EnrichmentStatus.FAILED and item.transcript_retry_count
+    if (attempted or item.transcript_outdated) and not is_free_api(
+        settings.ARCHIVE_TRANSCRIPTION_API_BASE
     ):
-        # The one attempt at a service that may charge has been made.
+        # A service that may charge gets one attempt, and none to replace a transcript.
         return []
     return set_fields(
         item, {**clean_step("transcript", EnrichmentStatus.PENDING), "transcript_retry_count": 0}
@@ -453,7 +446,9 @@ def _mark_transcript_pending(item: Item, pending: TranscriptionPending, *, expec
             values = {
                 **clean_step(
                     "transcript",
-                    EnrichmentStatus.COMPLETE if item.has_transcript else EnrichmentStatus.FAILED,
+                    EnrichmentStatus.COMPLETE
+                    if item.has_current_transcript
+                    else EnrichmentStatus.FAILED,
                 ),
                 "transcript_error": message,
             }
@@ -595,7 +590,7 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
         return True
 
     # Asking for a job's state is always free; submitting a new job may not be.
-    retry = bool(item.article_audio_job_id.strip()) or _is_free_api(
+    retry = bool(item.article_audio_job_id.strip()) or is_free_api(
         settings.ARCHIVE_ARTICLE_AUDIO_API_BASE
     )
     try:
@@ -845,7 +840,7 @@ def _mark_transcript_failure(
     api_called: bool,
     audio_ref: str,
 ) -> bool:
-    free = _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
+    free = is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     using = _database(item)
     with transaction.atomic(using=using):
         fields = None
@@ -865,7 +860,7 @@ def _mark_transcript_failure(
             **clean_step("transcript", EnrichmentStatus.COMPLETE),
             "transcript_error": error_message,
         }
-        if not item.has_transcript:
+        if not item.has_current_transcript:
             values["transcript_status"] = EnrichmentStatus.FAILED
             if free or api_called:
                 retry_count += 1

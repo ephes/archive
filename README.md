@@ -435,6 +435,9 @@ item table and restores its search triggers in one transaction (0.3 seconds for 
 The new columns have database defaults: an older release keeps working on the migrated
 database, so going back needs no reverse migration.
 
+Migration `0027_item_transcript_outdated` adds the mark for transcripts of an exchanged audio source.
+It rebuilds the item table in the same way, also with a database default; no existing item is marked.
+
 Model saves (including URL-only partial saves), queryset literal-URL updates, bulk
 creation and bulk URL updates maintain the digest. Unrelated partial/empty saves
 leave it untouched. URL expression updates must explicitly supply the corresponding
@@ -961,8 +964,8 @@ operator review:
 - A job that Voxhelm itself reports as failed is not submitted again automatically.
 
 When media is archived only on a later attempt, the transcript step is queued again if the item has
-no transcript yet: YouTube pages and audio over 25 MiB can only be transcribed from the archived
-file. A transcript that already failed at a service that may charge is left alone. Items that failed
+no transcript of that media yet: YouTube pages and audio over 25 MiB can only be transcribed from
+the archived file. A transcript that already failed at a service that may charge is left alone. Items that failed
 before these retries existed are not picked up: use `reprocess_items`, or for failed metadata the
 admin action `Reprocess selected items`.
 
@@ -1050,8 +1053,8 @@ just manage reprocess_items --ids 111 --only summary --regenerate --dry-run
 - `--regenerate` (with `--only transcript`) also re-queues complete transcripts the archive
   generated itself, for example one that is missing parts of the audio. It clears the stored
   transcript, so the item shows none until the worker has transcribed it again (and none if
-  that fails). Hand-entered transcripts are never touched. A new generated transcript also
-  refreshes generated summaries and tags.
+  that fails); one marked as outdated stays until the new one replaces it. Hand-entered transcripts
+  are never touched. A new generated transcript also refreshes generated summaries and tags.
 - `--regenerate` with `--only summary` also re-queues `complete` summaries, for example one
   whose refresh from a new transcript failed on every retry (the old summaries stay, with an
   error). The step is set to `pending` and the worker generates it again; the old summaries and
@@ -1476,6 +1479,19 @@ The replacement queues immediately if it is archivable. Manual notes are
 preserved. Late worker results for the previous source are discarded and
 retired objects are checked for remaining references after the edit commits.
 Edits that leave the selected source unchanged preserve completed archived media.
+
+If such an edit changes one of the three URLs, a generated transcript no longer belongs to the
+item's audio. It is marked (`transcript_outdated`, shown and filterable in the admin; the item page
+says so too) and transcribed again, for YouTube pages and large audio once the new source is
+archived. The old text stays until the new one replaces it, which then refreshes generated
+summaries and tags as after any new transcript; existing article audio is not made again. If the
+transcription fails for good, the step is `failed` and the old, marked text stays; start it again
+with `reprocess_items --only transcript` or `Reprocess selected items`. While the mark is set, no
+summary is written from the old text. A transcript entered by hand is never marked or replaced, and
+entering one removes the mark. The new transcript is requested only from a host listed in
+`ARCHIVE_FREE_API_HOSTS`; otherwise the step is `failed` with that reason. Sources
+exchanged before this release are not picked up: use
+`reprocess_items --only transcript --regenerate`.
 
 Video-to-MP3 extraction passes the archive byte ceiling to FFmpeg (`-fs`) and
 checks the output during execution and before upload. Output at or above the

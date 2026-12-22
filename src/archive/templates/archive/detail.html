@@ -39,6 +39,9 @@
     {% if transcript_paragraphs %}
         <section class="content-block transcript-block">
             <h3>Transcript</h3>
+            {% if item.transcript_outdated %}
+                <p class="meta">This transcript, and any summary generated from it, belong to an earlier audio source.</p>
+            {% endif %}
             <div class="transcript-body">
                 {% for paragraph in transcript_paragraphs %}
                     <p>{{ paragraph|linebreaksbr }}</p>

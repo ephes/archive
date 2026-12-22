@@ -15,6 +15,9 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from django.conf import settings
+from django.http.request import validate_host
+
 
 def _origin(url: str) -> tuple[str, str, int]:
     try:
@@ -55,6 +58,15 @@ def _open_authenticated_url(request: Request, *, timeout: float):
     """Keep bearer credentials on their initial origin across every redirect."""
     _origin(request.full_url)
     return build_opener(_AuthenticatedRedirectHandler()).open(request, timeout=timeout)
+
+
+def is_free_api(base_url: str) -> bool:
+    """Whether the operator lists the API's host as free of charge per request."""
+    try:
+        host = urlsplit(base_url).hostname or ""
+    except ValueError:
+        return False
+    return validate_host(host, settings.ARCHIVE_FREE_API_HOSTS)
 
 
 @contextmanager

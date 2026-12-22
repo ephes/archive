@@ -12,11 +12,13 @@ from archive.models import EnrichmentStatus, Item
 from archive.step_state import (
     apply_operator_kind_override,
     normalize_item_kind_dependent_statuses,
+    renew_transcript_for_source_change,
     reset_item_archive_for_source_change,
 )
 
 # Every status request for a running job moves these, about once a minute.
 _POLL_SCHEDULE_FIELDS = frozenset({"transcript_poll_at", "article_audio_poll_at"})
+_SOURCE_URL_FIELDS = frozenset({"original_url", "audio_url", "media_url"})
 
 
 class ArchiveAuthenticationForm(AuthenticationForm):
@@ -81,6 +83,7 @@ class ItemForm(ModelForm):
             item.tags_generated = False
         if "transcript" in self.changed_data:
             item.transcript_generated = False
+            item.transcript_outdated = False
             item.transcript_status = EnrichmentStatus.COMPLETE
             item.transcript_error = ""
         if "kind" in self.changed_data:
@@ -91,6 +94,9 @@ class ItemForm(ModelForm):
             retired_paths, _ = reset_item_archive_for_source_change(item)
             if retired_paths:
                 self.retired_archive_media_paths = retired_paths
+            # A new kind alone may drop the source, but never picks other audio.
+            if not _SOURCE_URL_FIELDS.isdisjoint(self.changed_data):
+                renew_transcript_for_source_change(item)
         if is_new:
             normalize_item_kind_dependent_statuses(item)
 

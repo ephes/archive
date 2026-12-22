@@ -312,6 +312,7 @@ exercise(upgraded)
 seed = upgraded.objects.get(pk=row.pk)
 assert (seed.transcript_retry_count, seed.transcript_poll_at) == (1, None)
 assert (seed.enrichment_retry_at, seed.article_audio_retry_count) == (None, 0)
+assert seed.transcript_outdated is False
 # Cross every later Item schema change backwards, then remove the FTS installation itself.
 exercise(migrate([("archive", "0011_item_search_fts")]))
 migrate([pre])

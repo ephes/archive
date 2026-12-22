@@ -11,10 +11,13 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 
+from django.conf import settings
+
 from archive.classification import CURRENT_CLASSIFICATION_ENGINE_VERSION, ClassificationDecision
 from archive.media_archival import can_archive_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.transcriptions import can_transcribe_item
+from archive.upstream_http import is_free_api
 
 # No Voxhelm batch transcription job in flight. A stored job is polled on later passes.
 _NO_TRANSCRIPT_JOB = {
@@ -94,7 +97,7 @@ def summary_generation_needed(item: Item) -> bool:
         return True
     return (
         any((item.short_summary_generated, item.long_summary_generated, item.tags_generated))
-        and item.has_transcript
+        and item.has_current_transcript
     )
 
 
@@ -138,12 +141,12 @@ def prepare_item_for_enrichment(item: Item) -> list[str]:
         **clean_step("enrichment", status(_has_full_metadata(item))),
         **clean_step("summary", status(summaries_done)),
         **clean_step("media_archive", media_archive_target_status(item)),
-        **clean_step("transcript", status(item.has_transcript)),
+        **clean_step("transcript", status(item.has_current_transcript)),
         "transcript_retry_count": 0,
         **clean_step("article_audio", article_audio_target_status(item)),
         "article_audio_retry_count": 0,
     }
-    if not item.has_transcript:
+    if not item.has_current_transcript:
         # Keep a running batch job (it is polled, never uploaded again), but poll it now.
         for field in ("transcript_job_id", "transcript_job_ref", "transcript_job_submitted_at"):
             del values[field]
@@ -197,9 +200,34 @@ def reset_item_archive_for_source_change(item: Item) -> tuple[tuple[str, ...], l
     return retired_paths, changed + normalize_media_archive_status(item)
 
 
+def renew_transcript_for_source_change(item: Item) -> list[str]:
+    """Mark a generated transcript of the previous audio source and queue its replacement.
+
+    The old text stays until the new one is there; that also refreshes generated summaries.
+    """
+    if not (item.has_transcript and item.transcript_generated):
+        return []
+    # Without a transcribable source yet, archiving the new one queues the step.
+    ready = can_transcribe_item(item)
+    values = {
+        **clean_step(
+            "transcript", EnrichmentStatus.PENDING if ready else EnrichmentStatus.COMPLETE
+        ),
+        "transcript_retry_count": 0,
+        "transcript_outdated": True,
+    }
+    if not is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE):
+        values["transcript_status"] = EnrichmentStatus.FAILED
+        values["transcript_error"] = (
+            "The audio source changed; the transcription API may charge, "
+            "so no new transcript was requested"
+        )
+    return set_fields(item, values)
+
+
 def _settled_downstream_steps(item: Item) -> Iterator[tuple[str, str]]:
     """Steps after the metadata that have nothing left to do, each with the reason."""
-    if item.has_transcript:
+    if item.has_current_transcript:
         yield "transcript", "transcript already exists"
     elif not can_transcribe_item(item):
         yield "transcript", "item is not transcribable"

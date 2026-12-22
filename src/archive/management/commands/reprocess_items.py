@@ -5,7 +5,7 @@ from itertools import count, islice
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, F, Q, TextField, Value, When
 from django.utils import timezone
 
 from archive.media_archival import can_archive_audio
@@ -201,7 +201,7 @@ class Command(BaseCommand):
                 line = f"{prefix}item {item_id}: article_audio failed -> pending"
             elif step == "transcript":
                 line = f"{prefix}item {item_id}: transcript {item.transcript_status} -> pending" + (
-                    "; generated transcript cleared" if item.has_transcript else ""
+                    "; generated transcript cleared" if item.has_current_transcript else ""
                 )
             elif step == "summary" and item.summary_status == EnrichmentStatus.COMPLETE:
                 line = f"{prefix}item {item_id}: summary complete -> pending"
@@ -298,7 +298,8 @@ def _requeue(
                 return False
         failed_step = idle_item.filter(**{f"{step}_status": EnrichmentStatus.FAILED})
         if step == "transcript":
-            # enrich_item_transcript keeps any stored transcript, so regenerating clears it.
+            # enrich_item_transcript keeps a current transcript, so regenerating clears it.
+            # One of an earlier audio source stays until the new one replaces it.
             requeueable = Q(transcript_status=EnrichmentStatus.FAILED)
             if regenerate:
                 requeueable |= Q(
@@ -308,8 +309,12 @@ def _requeue(
                 idle_item.filter(requeueable)
                 .exclude(transcript_generated=False, transcript__gt="")
                 .update(
-                    transcript="",
-                    transcript_generated=False,
+                    transcript=Case(
+                        When(transcript_outdated=True, then=F("transcript")),
+                        default=Value(""),
+                        output_field=TextField(),
+                    ),
+                    transcript_generated=F("transcript_outdated"),
                     transcript_retry_count=0,
                     # Transcribe afresh: never resume an earlier batch job.
                     **clean_step("transcript", EnrichmentStatus.PENDING),

@@ -394,7 +394,8 @@ def _fallback_page_text(html: str) -> str:
 
 
 def _build_summary_prompt(item: Item, source: SummarySource) -> str:
-    transcript_excerpt = _truncate_text(item.transcript, max_chars=MAX_TRANSCRIPT_INPUT_CHARS)
+    transcript = "" if item.transcript_outdated else item.transcript
+    transcript_excerpt = _truncate_text(transcript, max_chars=MAX_TRANSCRIPT_INPUT_CHARS)
     source_excerpt = _truncate_text(
         source.extracted_text,
         max_chars=(

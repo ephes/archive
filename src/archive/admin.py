@@ -46,6 +46,7 @@ class ItemAdmin(admin.ModelAdmin):
         "enrichment_status",
         "summary_status",
         "transcript_status",
+        "transcript_outdated",
         "media_archive_status",
         "article_audio_status",
     )
@@ -71,6 +72,7 @@ class ItemAdmin(admin.ModelAdmin):
         "downstream_state_diagnostic",
         "enrichment_error",
         "summary_error",
+        "transcript_outdated",
         "transcript_error",
         "media_archive_error",
         "article_audio_error",

@@ -196,6 +196,9 @@ class Item(models.Model):
     long_summary_generated = models.BooleanField(default=False)
     tags_generated = models.BooleanField(default=False)
     transcript_generated = models.BooleanField(default=False)
+    # The generated transcript belongs to an audio source the item no longer has. It stays
+    # until the transcript of the current source replaces it.
+    transcript_outdated = models.BooleanField(default=False, db_default=False)
     archived_audio_path = models.CharField(max_length=500, blank=True)
     archived_audio_content_type = models.CharField(max_length=100, blank=True)
     archived_audio_size_bytes = models.PositiveBigIntegerField(default=0)
@@ -283,6 +286,10 @@ class Item(models.Model):
     @property
     def has_transcript(self) -> bool:
         return bool(self.transcript.strip())
+
+    @property
+    def has_current_transcript(self) -> bool:
+        return self.has_transcript and not self.transcript_outdated
 
     @property
     def has_generated_article_audio(self) -> bool:

@@ -56,6 +56,11 @@
 - Retry the refresh of summaries from a transcript that arrived later after 5 minutes, 30 minutes
   and 2 hours. One failure used to leave the summary written without the transcript for good. The
   old summary stays until a new one succeeds; refreshes that failed earlier are not made up for.
+- Transcribe again when an admin edit of an item's addresses selects another audio source, and then
+  refresh the generated summaries; both used to stay those of the old audio. The old transcript
+  stays, marked as outdated in the admin and on the item page, until the new one is there. Text
+  entered by hand is kept, a transcription service that may charge is not asked, and sources
+  exchanged earlier are not made up for. Migration `0027` rebuilds the item table.
 - Keep the status rules of the processing steps and the worker's queue in their own modules
   (`step_state`, `work_queue`), and describe the code in `docs/architecture.md`. No change in
   behaviour.

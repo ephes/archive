@@ -602,7 +602,7 @@ def _extract_from_jsonld_record(record: dict, base_url: str) -> ExtractedMetadat
         _entity_name(record.get("author")),
         _entity_name(record.get("creator")),
     )
-    record_url = _string_value(record.get("url"))
+    record_url = _jsonld_media_hint(record.get("url"), base_url=base_url)
     original_published_at = _first_parsed_datetime(
         _string_value(record.get("datePublished")),
         _string_value(record.get("dateCreated")),
@@ -670,12 +670,17 @@ def _jsonld_media_hint(value, base_url: str) -> str:
     Lists mix covers, clips and enclosures, so any other entry says too little
     about the page itself.
     """
+    if isinstance(value, dict):
+        return _first_nonempty(
+            _jsonld_media_hint(value.get("url"), base_url=base_url),
+            _jsonld_media_hint(value.get("contentUrl"), base_url=base_url),
+        )
     if not isinstance(value, list):
         return _string_value(value)
     for entry in value:
         hints = (entry.get("contentUrl"), entry.get("url")) if isinstance(entry, dict) else (entry,)
         for hint in hints:
-            url = _normalize_url(_string_value(hint), base_url=base_url)
+            url = _normalize_url(_jsonld_media_hint(hint, base_url=base_url), base_url=base_url)
             if _looks_like_audio(url):
                 return url
     return ""
@@ -688,7 +693,12 @@ def _string_value(value) -> str:
         return _string_value(value.get("url")) or _string_value(value.get("contentUrl"))
     if value is None:
         return ""
-    return str(value).strip()
+    text = str(value).strip()
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""  # An unpaired JSON surrogate escape cannot be stored.
+    return text
 
 
 def _first_parsed_datetime(*values: str | None) -> datetime | None:

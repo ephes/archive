@@ -29,7 +29,10 @@ BODIES = {
     "/gzip/": (PACKED, "gzip"),
     "/x-gzip/": (PACKED, "X-GZIP"),
     "/mislabelled/": (PAGE, "gzip"),
+    "/two-members/": (gzip.compress(PAGE[:60]) + gzip.compress(PAGE[60:]), "gzip"),
     "/broken/": (PACKED[:10] + b"\xff" * 40, "gzip"),
+    "/bad-header/": (b"\x1f\x8b" + b"\xff" * 40, "gzip"),
+    "/cut-off/": (PACKED[:-20], "gzip"),
     "/bomb/": (
         gzip.compress(b"<html><head>" + b" " * (8 * MAX_SUMMARY_SOURCE_BYTES)),
         "gzip",
@@ -84,7 +87,9 @@ def test_relative_media_links_resolve_against_the_redirect_target(server):
     assert result.source == final_host
 
 
-@pytest.mark.parametrize("path", ["/gzip/", "/x-gzip/", "/mislabelled/", "/large/"])
+@pytest.mark.parametrize(
+    "path", ["/gzip/", "/x-gzip/", "/two-members/", "/mislabelled/", "/large/"]
+)
 def test_metadata_reads_unrequested_gzip(server, path):
     result = extract_metadata_from_url(server + path)
 
@@ -92,7 +97,7 @@ def test_metadata_reads_unrequested_gzip(server, path):
     assert result.audio_url == f"{server}{path}audio.mp3"
 
 
-@pytest.mark.parametrize("path", ["/gzip/", "/x-gzip/", "/mislabelled/"])
+@pytest.mark.parametrize("path", ["/gzip/", "/x-gzip/", "/two-members/", "/mislabelled/"])
 def test_summary_source_reads_unrequested_gzip(server, path):
     source = extract_summary_source_from_url(server + path)
 
@@ -109,11 +114,12 @@ def test_unpacked_size_keeps_the_page_limits(server):
     assert "Ein Absatz über die Folge." in source.extracted_text
 
 
-def test_broken_gzip_is_a_fetch_failure(server):
-    with pytest.raises(MetadataExtractionError, match="Page body is not valid gzip"):
-        extract_metadata_from_url(f"{server}/broken/")
+@pytest.mark.parametrize("path", ["/broken/", "/bad-header/", "/cut-off/"])
+def test_broken_or_cut_off_gzip_is_a_fetch_failure(server, path):
+    with pytest.raises(MetadataExtractionError, match="Page body is not a complete gzip file"):
+        extract_metadata_from_url(server + path)
     with pytest.raises(SummaryGenerationError, match="Could not fetch summary source"):
-        extract_summary_source_from_url(f"{server}/broken/")
+        extract_summary_source_from_url(server + path)
 
 
 def test_unpacking_bounds_the_bytes_read_and_returned():

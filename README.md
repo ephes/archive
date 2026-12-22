@@ -842,7 +842,9 @@ the limit is enforced, so pages with very large inline head scripts (YouTube wat
 After a redirect, relative links in the page resolve against the final address, and the source name
 falls back to the final host. Page fetches (metadata, summary and article-audio text) do not ask
 for compression; if a server sends gzip anyway, it is unpacked, with the 1 MiB limit applied to
-both the received and the unpacked bytes. Other content encodings are not decoded.
+both the received and the unpacked bytes, and gzip damage or a cut-off found while reading that
+much fails the fetch.
+Other content encodings are not decoded.
 
 Fetches of shared links and of the media URLs their pages announce (metadata, summary source,
 transcription media, direct media downloads) only use `http`/`https`, ignore proxy environment
@@ -1195,7 +1197,7 @@ Current first-slice behavior:
   JSON-LD, then HTML elements; within a JSON-LD record `contentUrl`, `embedUrl`, `associatedMedia`,
   then a media-looking `url`), so a refused hint falls through to the next admitted one instead of
   hiding it. When one of these JSON-LD media fields is a list, only its first admitted address
-  with an audio suffix counts. Repeated OG and Twitter media properties use the first admissible
+  with an audio suffix counts. JSON-LD text with unpaired Unicode surrogate escapes is skipped. Repeated OG and Twitter media properties use the first admissible
   value in document order within each property's priority. Text metadata still uses the first nonempty value per property.
 - when JSON-LD and body audio candidates supply no audio URL, an admitted `og:audio` or
   `og:audio:url` supplies explicit audio evidence even without a filename suffix, unless it points

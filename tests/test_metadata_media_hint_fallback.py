@@ -150,6 +150,34 @@ def test_jsonld_media_list_supplies_its_first_admitted_audio(field, entries) -> 
     assert result.audio_url == "https://example.com/media/episode.mp3"
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"url": ["/clip.mp4", "/media/episode.mp3"]},
+        {"associatedMedia": {"contentUrl": ["/clip.mp4", "/media/episode.mp3"]}},
+        {"associatedMedia": [{"contentUrl": ["/clip.mp4", "/media/episode.mp3"]}]},
+        {"associatedMedia": [["/clip.mp4"], ["/media/episode.mp3"]]},
+    ],
+)
+def test_every_jsonld_media_list_prefers_audio_over_video(fields) -> None:
+    result = extract_metadata_from_html(_jsonld_page(fields), base_url=BASE_URL)
+
+    assert result.media_url == "https://example.com/media/episode.mp3"
+    assert result.audio_url == "https://example.com/media/episode.mp3"
+
+
+@pytest.mark.parametrize(
+    "headline", ["\ud800 broken", ["\ud800 broken"], ["\ud800 broken", "Usable"]]
+)
+def test_jsonld_text_that_cannot_be_stored_is_skipped(headline) -> None:
+    record = {"headline": headline, "name": "Usable", "contentUrl": ["/\ud800.mp3", "/ok.mp3"]}
+
+    result = extract_metadata_from_html(_jsonld_page(record), base_url=BASE_URL)
+
+    assert result.title == "Usable"
+    assert result.audio_url == "https://example.com/ok.mp3"
+
+
 def test_jsonld_media_list_without_audio_falls_through() -> None:
     record = {
         "@type": "NewsArticle",

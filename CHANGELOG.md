@@ -21,6 +21,8 @@
   redirects to instead of the shared link itself.
 - Find the audio when a page's JSON-LD lists its media (`associatedMedia` as a list); this used to
   store a broken media link. Other JSON-LD text fields given as a list use their first entry.
+- Skip JSON-LD text with unpaired Unicode surrogate escapes; saving it as a title
+  or author failed with an encoding error and left the item processing.
 - Unpack pages that a server sends as gzip without being asked; their title, summary source and
   article-audio text used to be empty or garbled.
 - Save admin edits while a transcript or article-audio job is running; the next status request

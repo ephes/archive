@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import re
@@ -28,7 +29,7 @@ def unpack_gzip(response: Any, max_bytes: int) -> Any:
     """The page response, or its unpacked prefix if the server sent gzip unasked.
 
     Reads and unpacks at most ``max_bytes`` each. A body that is not gzip despite
-    its header is returned as it is.
+    its header is returned as it is; one that ends early is refused.
     """
     encoding = response.headers.get("Content-Encoding", "").strip().lower()
     if encoding not in {"gzip", "x-gzip"}:
@@ -36,9 +37,9 @@ def unpack_gzip(response: Any, max_bytes: int) -> Any:
     body = response.read(max_bytes)
     if body.startswith(b"\x1f\x8b"):
         try:
-            body = zlib.decompressobj(wbits=31).decompress(body, max_bytes)
-        except zlib.error:
-            raise OSError("Page body is not valid gzip") from None
+            body = gzip.GzipFile(fileobj=BytesIO(body)).read(max_bytes)
+        except (EOFError, gzip.BadGzipFile, zlib.error):
+            raise OSError("Page body is not a complete gzip file") from None
     return BytesIO(body)
 
 

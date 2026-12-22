@@ -9,8 +9,8 @@ from django.utils import timezone
 from worker_pass import enrich_pending_items
 
 from archive import services, summaries, work_queue
-from archive.media_archival import ArchivedAudio, MediaArchivalError
-from archive.metadata import ExtractedMetadata
+from archive.media_archival import ArchivedAudio, MediaArchivalError, archive_media_source
+from archive.metadata import ExtractedMediaCandidate, ExtractedMetadata
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind
 from archive.summaries import GeneratedSummary
@@ -37,6 +37,7 @@ class Pipeline:
         self.transcripts = ["New transcript"]
         self.archive_error = None
         self.transcribed = 0
+        self.jobs = []
         self.summarized = []
         self.spoken = 0
 
@@ -47,6 +48,7 @@ class Pipeline:
 
     def transcribe(self, item, timeout, batch_job=None):
         self.transcribed += 1
+        self.jobs.append(batch_job and batch_job.job_id)
         result = self.transcripts.pop(0) if len(self.transcripts) > 1 else self.transcripts[0]
         if result == "pending":
             job = BatchTranscriptionJob("job-1", transcription_job_ref(item))
@@ -329,6 +331,103 @@ def test_renewed_summary_makes_no_new_article_audio(pipeline, edit):
     assert item.short_summary == "New short"
     assert item.article_audio_artifact_path == "/v1/jobs/old/artifacts/audio.mp3"
     assert pipeline.spoken == 0
+
+
+def shared_audio_link(**fields):
+    """Archived and transcribed from the shared link while its metadata still failed."""
+    return finished_episode(
+        original_url="https://example.com/shared.mp3",
+        audio_url="",
+        enrichment_status=Status.FAILED,
+        enrichment_retry_count=1,
+        enrichment_retry_at=timezone.now(),
+        **fields,
+    )
+
+
+def find_metadata(monkeypatch, **found):
+    metadata = ExtractedMetadata(title="Episode", **found)
+    monkeypatch.setattr(services, "extract_metadata_from_url", lambda url, timeout: metadata)
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        {},
+        {
+            "transcript": "",
+            "transcript_generated": False,
+            "transcript_status": Status.PENDING,
+            "transcript_job_id": "job-1",
+            "transcript_poll_at": timezone.now(),
+        },
+    ],
+    ids=["transcribed", "job running"],
+)
+def test_audio_address_found_late_does_not_join_other_archived_audio(
+    pipeline, monkeypatch, transcript
+):
+    other = "https://example.com/other.mp3"
+    item = shared_audio_link(**transcript)
+    if transcript:
+        ref = transcription_job_ref(item)
+        Item.objects.filter(pk=item.pk).update(transcript_job_ref=ref)
+    find_metadata(
+        monkeypatch,
+        audio_url=other,
+        media_url=other,
+        media_candidates=(
+            ExtractedMediaCandidate(other, "audio", "html_audio"),
+            ExtractedMediaCandidate("https://example.com/second.mp3", "audio", "html_audio"),
+        ),
+    )
+    run_worker(item, passes=2)
+    assert (item.enrichment_status, item.title) == (Status.COMPLETE, "Episode")
+    assert item.archived_audio_path == "items/1/audio/old.mp3"
+    assert (item.audio_url, item.media_url) == ("", "")
+    assert archive_media_source(item) == ("https://example.com/shared.mp3", None)
+    # A running job is polled, not submitted again.
+    assert pipeline.jobs == (["job-1"] if transcript else [])
+
+
+def test_transcript_made_before_the_audio_address_was_found_is_renewed(pipeline, monkeypatch):
+    """Archival had failed, so only the transcript belongs to the shared link."""
+    item = shared_audio_link(
+        archived_audio_path="",
+        archived_audio_content_type="",
+        archived_audio_size_bytes=0,
+        media_archive_status=Status.FAILED,
+        media_archive_retry_count=1,
+        media_archive_retry_at=timezone.now(),
+    )
+    find_metadata(monkeypatch, audio_url="https://example.com/right.mp3")
+    run_worker(item)
+    assert item.archived_audio_path.endswith("new.mp3")
+    assert (item.transcript, item.transcript_outdated) == ("New transcript", False)
+
+
+@pytest.mark.parametrize(
+    "original_url,found",
+    [
+        ("https://example.com/shared.mp3", {"audio_url": "https://example.com/shared.mp3"}),
+        # The page names the same video by its embed address.
+        (
+            "https://www.youtube.com/watch?v=samevideo1",
+            {"media_url": "https://www.youtube.com/embed/samevideo1"},
+        ),
+    ],
+)
+def test_late_metadata_without_other_audio_keeps_the_archive(
+    pipeline, monkeypatch, original_url, found
+):
+    item = shared_audio_link()
+    Item.objects.filter(pk=item.pk).update(original_url=original_url)
+    find_metadata(monkeypatch, **found)
+    run_worker(item, passes=2)
+    assert item.enrichment_status == Status.COMPLETE
+    assert item.archived_audio_path == "items/1/audio/old.mp3"
+    assert (item.transcript, item.transcript_outdated, pipeline.transcribed) == (OLD, False, 0)
+    assert item.audio_url == found.get("audio_url", "")
 
 
 def test_items_exchanged_before_this_release_stay_untouched(pipeline):

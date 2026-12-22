@@ -64,6 +64,9 @@
   stays, marked as outdated in the admin and on the item page, until the new one is there. Text
   entered by hand is kept, a transcription service that may charge is not asked, and sources
   exchanged earlier are not made up for. Migration `0027` rebuilds the item table.
+- Keep address, archived audio and transcript together when the metadata of a shared audio link are
+  read only at a later attempt and name another audio address: archived audio of the link stays and
+  the other address is ignored; a transcript made without archived audio is renewed.
 - Keep generated transcripts, summaries and tags with several lines marked as generated when an
   item is saved in a browser. Its CRLF line breaks used to count as an edit, so later refreshes
   skipped these texts as entered by hand.

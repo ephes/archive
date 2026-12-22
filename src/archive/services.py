@@ -50,6 +50,7 @@ from archive.step_state import (
     change_fields,
     clean_step,
     has_generated_summaries,
+    mark_transcript_outdated,
     normalize_media_archive_status,
     refresh_article_audio_state,
     refresh_media_archive_state,
@@ -683,6 +684,14 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
         if not _current_result(item, "enrichment", {key: captured[key] for key in identity}):
             return True
         previous_media_source = archive_media_source(item)
+        other_audio_urls: set[str] = set()
+        if item.has_archived_audio:
+            # After failed attempts the shared link's own audio may be archived already.
+            # Keep that copy, and no address of other audio beside it.
+            page_audio = (c.url for c in metadata.media_candidates if c.candidate_type == "audio")
+            other_audio_urls = {
+                url for url in (metadata.audio_url, *page_audio) if url not in previous_media_source
+            }
         update_fields: list[str] = []
         for field in (
             "title",
@@ -693,8 +702,9 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
             "audio_url",
         ):
             found = getattr(metadata, field)
-            if found and not getattr(item, field):
+            if found and found not in other_audio_urls and not getattr(item, field):
                 update_fields += set_fields(item, {field: found})
+        audio_url_found = "audio_url" in update_fields
 
         candidates = tuple(
             MediaCandidate(
@@ -703,6 +713,7 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
                 detection_source=candidate.detection_source,
             )
             for candidate in metadata.media_candidates
+            if candidate.url not in other_audio_urls
         )
         decision = classify_item(
             original_url=item.original_url,
@@ -720,6 +731,13 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
         )
         update_fields += set_item_classification(item, decision)
         update_fields += set_fields(item, clean_step("enrichment", EnrichmentStatus.COMPLETE))
+        if (
+            audio_url_found
+            and not item.has_archived_audio
+            and archive_media_source(item) != previous_media_source
+        ):
+            # The transcript may already have been made from the shared link itself.
+            update_fields += mark_transcript_outdated(item)
         if (
             item.media_archive_status not in {EnrichmentStatus.FAILED, EnrichmentStatus.PROCESSING}
             or archive_media_source(item) != previous_media_source

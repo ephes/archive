@@ -1494,6 +1494,11 @@ is requested only from a host listed in `ARCHIVE_FREE_API_HOSTS`, also when the 
 again by hand; otherwise the step is `failed` with that reason. Sources exchanged before this
 release are not picked up: use `reprocess_items --only transcript --regenerate`.
 
+The metadata step may succeed only at a later attempt and then name an audio address other than the
+shared link itself, which the other steps have used meanwhile. If the link's own audio is archived
+by then, it stays and the other address is not stored. If only a transcript was made from it, the
+new address is archived and the transcript marked and replaced as above.
+
 Browsers submit line breaks in text areas as CRLF. The form stores them as LF and does not take the
 difference for an edit, so saving an item leaves its multi-line generated texts marked as generated.
 

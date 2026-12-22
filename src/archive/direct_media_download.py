@@ -43,6 +43,10 @@ def unpack_gzip(response: Any, max_bytes: int) -> Any:
     return BytesIO(body)
 
 
+class _UnsupportedPageType(ValueError):
+    """The response is not a page the caller can read."""
+
+
 class _LimitExceeded(ValueError):
     """The declared or observed body size exceeds the caller's byte budget."""
 
@@ -112,8 +116,12 @@ def main() -> int:
                 # A missing or malformed header reads as text/plain; it says nothing
                 # about the media.
                 content_type = "application/octet-stream"
-            if metadata_mode and not supports_metadata_content_type(content_type):
-                raise ValueError(f"Unsupported content type: {content_type}")
+            if (
+                metadata_mode
+                and not supports_metadata_content_type(content_type)
+                and not (options.get("plain_text", False) and content_type == "text/plain")
+            ):
+                raise _UnsupportedPageType(f"Unsupported content type: {content_type}")
             body = unpack_gzip(response, max_bytes) if metadata_mode else response
             size = 0
             with Path(options["path"]).open("wb") as output:
@@ -128,6 +136,9 @@ def main() -> int:
                     if output.write(chunk) != chunk_size:
                         raise OSError("Short download stage write")
                     size += chunk_size
+            if options.get("plain_text", False) and size < max_bytes and response.length:
+                # Bounded reads end silently when the server closes too early.
+                raise ValueError("Page body is incomplete")
             if not metadata_mode:
                 if not size:
                     raise ValueError("Media source is empty")
@@ -150,6 +161,8 @@ def main() -> int:
             "url_reason": str(exc.reason)[:_ERROR_TEXT_LIMIT],
             "safe_error": _safe_error(exc, blocked),
         }
+    except _UnsupportedPageType as exc:
+        info = {"error": str(exc)[:_ERROR_TEXT_LIMIT], "unsupported_type": True}
     except _LimitExceeded as exc:
         info = {"error": str(exc), "limit_exceeded": True}
     except Exception as exc:

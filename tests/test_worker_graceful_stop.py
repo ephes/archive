@@ -11,7 +11,7 @@ import pytest
 PEER = Path(__file__).with_name("worker_graceful_peer.py")
 
 
-def test_sigterm_finishes_current_item_and_leaves_next_claim_for_restart(tmp_path):
+def test_sigterm_finishes_current_step_and_leaves_next_claim_for_restart(tmp_path):
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(
@@ -56,7 +56,7 @@ def test_sigterm_finishes_current_item_and_leaves_next_claim_for_restart(tmp_pat
 
         readable, _, _ = select.select([process.stderr], [], [], 5)
         assert readable, "worker did not acknowledge SIGTERM"
-        assert "shutting down after current item" in process.stderr.readline()
+        assert "shutting down after the current step" in process.stderr.readline()
         assert process.poll() is None
         (tmp_path / "stage.release").touch()
         out, err = process.communicate(timeout=15)

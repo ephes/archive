@@ -18,7 +18,7 @@ def source_response(monkeypatch):
         response.headers = Message()
         response.headers["Content-Type"] = content_type
         responses.append(response)
-        monkeypatch.setattr(summaries, "open_public_url", lambda *a, **kw: response)
+        monkeypatch.setattr(summaries, "_open_metadata_url", lambda *a, **kw: response)
         return response
 
     yield install

@@ -144,6 +144,79 @@ def test_stall_recovery_matches_the_claimed_processing_pass(monkeypatch, handoff
 
 
 @pytest.mark.django_db(transaction=True)
+def test_stop_request_hands_steps_not_begun_back_to_the_queue(monkeypatch):
+    from test_attempt_ownership import idle_item
+
+    from archive import services
+    from archive.models import ItemKind
+
+    item = idle_item(
+        audio_url="https://example.test/audio.mp3",
+        kind=ItemKind.PODCAST_EPISODE,
+        media_archive_status=EnrichmentStatus.PENDING,
+        transcript_status=EnrichmentStatus.PENDING,
+        transcript_job_id="job-1",
+        summary_status=EnrichmentStatus.FAILED,
+        summary_retry_count=2,
+    )
+    command = worker.Command()
+    steps = []
+
+    def archive(item, timeout):
+        steps.append("media_archive")
+        command._shutdown_requested.set()  # systemd stops the unit and the downloader with it
+        return services._mark_media_archive_failure(
+            item, "killed", expected=services._failure_state(item, "media_archive")
+        )
+
+    def later(name):
+        return lambda item, timeout: bool(steps.append(name)) or True
+
+    monkeypatch.setattr(services, "enrich_item_media_archive", archive)
+    monkeypatch.setattr(services, "enrich_item_transcript", later("transcript"))
+    monkeypatch.setattr(services, "enrich_item_summaries", later("summary"))
+    call_command(command, limit=5, interval=1)
+
+    assert steps == ["media_archive"]
+    item.refresh_from_db()
+    assert item.media_archive_status == EnrichmentStatus.FAILED
+    assert item.media_archive_retry_at is not None
+    assert item.transcript_status == EnrichmentStatus.PENDING
+    assert item.transcript_job_id == "job-1"
+    assert item.summary_status == EnrichmentStatus.PENDING
+    assert item.summary_retry_count == 2
+    assert item.processing_started_at is None
+    # The restarted worker continues at once instead of after the stale window.
+    call_command("run_metadata_worker", once=True, limit=1)
+    assert steps == ["media_archive", "transcript", "summary"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_stop_request_does_not_touch_an_attempt_taken_over_by_another_worker(monkeypatch):
+    from test_attempt_ownership import idle_item, other_worker_claim
+
+    from archive import services
+
+    item = idle_item(enrichment_status=EnrichmentStatus.PENDING)
+    command = worker.Command()
+
+    def metadata(item, timeout):
+        item.enrichment_status = EnrichmentStatus.COMPLETE
+        item.summary_status = EnrichmentStatus.PENDING
+        item.save(update_fields=["enrichment_status", "summary_status"])
+        assert other_worker_claim() == item.pk
+        command._shutdown_requested.set()
+        return True
+
+    monkeypatch.setattr(services, "_enrich_item_metadata_fields", metadata)
+    call_command(command, limit=1, interval=1)
+
+    item.refresh_from_db()
+    assert item.summary_status == EnrichmentStatus.PROCESSING
+    assert item.processing_started_at is not None
+
+
+@pytest.mark.django_db(transaction=True)
 def test_stall_recovers_claim_that_only_needs_stage_normalization(monkeypatch):
     from test_attempt_ownership import idle_item
 

@@ -96,7 +96,7 @@ class Command(BaseCommand):
         )
 
     def _request_shutdown(self, signum, _frame) -> None:
-        self.stderr.write(f"Received signal {signum}; shutting down after current item.")
+        self.stderr.write(f"Received signal {signum}; shutting down after the current step.")
         self._shutdown_requested.set()
 
     def handle(self, *args, **options) -> None:
@@ -135,6 +135,7 @@ class Command(BaseCommand):
                             summary_timeout=options["summary_timeout"],
                             media_archive_timeout=options["media_archive_timeout"],
                             transcription_timeout=options["transcription_timeout"],
+                            should_stop=self._shutdown_requested.is_set,
                         )
                 except Item.DoesNotExist:
                     if Item.objects.using(item._state.db).filter(pk=item.pk).exists():

@@ -744,7 +744,12 @@ accept integers from 1 through 2,147,483,647. Continuous mode requires `--interv
 in the same range; `--once` ignores the idle interval, including zero. The derived
 stale-processing budget must also fit this portable timer range. Invalid options
 raise a command error before signal handlers, recovery or claims change state.
-SIGTERM/SIGINT finish the current item and exit without another claim. The real
+SIGTERM/SIGINT finish the current step of the current item and exit without another
+claim. The item's steps that have not begun go back to `pending`, so the restarted worker
+continues at once. systemd also signals the download and conversion processes: a step they
+interrupt counts as one failed attempt and is retried after the usual delay. Only a step that
+itself outlasts the unit's stop timeout (90 seconds by default) is killed and waits for the
+stale window (see "Stale processing"). The real
 signal/subprocess regression uses synthetic file-backed SQLite and a controlled
 summary barrier: `uv run pytest tests/test_worker_graceful_stop.py`.
 
@@ -809,7 +814,9 @@ Optional worker flags for the Milestone 6 slice:
 
 Direct media downloads run urllib in a small isolated subprocess, which is killed
 and reaped when its elapsed budget runs out. Trickle responses cannot extend the
-budget by resetting socket timeouts. Failed or timed-out downloads remove their
+budget by resetting socket timeouts. A server that sends nothing for 60 seconds ends the
+download earlier, so one silent server does not hold up the other items for the whole
+budget. Failed or timed-out downloads remove their
 temporary files before any storage upload. The helper sends one receipt after
 response cleanup. A close failure produces a bounded error receipt and the parent
 discards the staged download. Only HTTP/HTTPS sources and redirects
@@ -832,7 +839,9 @@ still defaults to `text/plain` and is refused. Both direct media and metadata
 downloads require each staging write to report the complete chunk. A short
 write fails the download, and the parent discards the temporary file.
 YouTube page downloads have a separate disposable process whose elapsed budget
-also covers retries and postprocessing, in addition to the existing socket timeout.
+also covers retries and postprocessing. After 60 seconds without data, or a dropped
+connection, yt-dlp resumes the download, up to five times. A fragment that stays
+unavailable fails the download instead of leaving a gap in the audio.
 
 Metadata extraction reads at most 1 MiB of a page and needs the closing `</head>` within that
 window; the rest of the page is not read. Everything read within the window is parsed before
@@ -856,6 +865,10 @@ network must be archived; link-local addresses stay blocked. The summary, transc
 article-audio API endpoints configured through `ARCHIVE_*_API_BASE` are not affected.
 When a redirect exceeds the hop limit or targets a non-HTTP(S) URL, the fetch
 reports the original refusal even if its single attempt to close the response fails.
+Addresses with spaces or non-ASCII characters are sent percent-encoded, and internationalized
+hostnames in their `xn--` form, before the address checks run; list such a host in
+`ARCHIVE_FETCH_PRIVATE_HOSTS` in the `xn--` form. The stored address keeps its spelling, and an
+address with control characters stays refused.
 
 Summary generation is asynchronous and does not block capture or immediate publication. Audio/video
 transcription is also asynchronous and writes transcript text back onto the item when a transcribable media
@@ -1206,6 +1219,9 @@ Current first-slice behavior:
   still need an audio suffix for this fallback. Downloads still validate the media response: a
   text, HTML, XML or JSON response (such as a login or error page sent with status 200) is refused
   even under an `.mp3` address, while a missing or malformed `Content-Type` is accepted.
+  `audio/mp3` and `audio/x-mp3` count as `audio/mpeg`. When a redirect ends at an address without
+  a media suffix and the type is `application/octet-stream` or `binary/octet-stream`, the suffix
+  of the requested address decides.
 - generic page-media extraction now also parses HTML `<audio>` / `<source>` and `<video>` / `<source>`
   (a `<source>` belongs to the innermost open `<audio>`/`<video>`; a close tag ends the innermost open
   element of its own tag, even out of order, and an unmatched close tag is ignored in constant time)
@@ -2013,7 +2029,10 @@ omitted and unmatched end tags. At most 4,096 such containers may be open at onc
 excess nesting refuses the whole source with a fixed error, without using partial
 text or metadata. Summary and article-audio stored-text fallbacks still apply.
 
-Remote summary/article text sources are limited to 1 MiB before decoding. A missing
+Remote summary/article text sources are fetched by the same guarded subprocess as page
+metadata, with the step's timeout as one total limit. A page that is too slow, breaks off or
+cannot be fetched for any other reason counts as having no page text; the step goes on.
+Sources are limited to 1 MiB before decoding. A missing
 charset defaults to UTF-8; supported text codecs replace malformed byte sequences.
 Unknown or non-text charsets are refused with a fixed source error, without exposing
 the charset or response body. Summary generation then uses stored item text and

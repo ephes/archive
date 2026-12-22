@@ -71,6 +71,15 @@ VIDEO_CONTENT_TYPE_SUFFIXES = {
 }
 
 
+# Types that say nothing about the media; the file name in the address decides then.
+GENERIC_CONTENT_TYPES = frozenset({"application/octet-stream", "binary/octet-stream"})
+# Common wrong spellings of audio/mpeg.
+MP3_CONTENT_TYPE_ALIASES = frozenset({"audio/mp3", "audio/x-mp3"})
+# A media server may stay silent this long before a download gives up on the
+# connection, whatever remains of the step's elapsed budget.
+MEDIA_STALL_TIMEOUT_SECONDS = 60
+YTDLP_RETRIES = 5
+
 DIRECT_MEDIA_BUDGET_EXCEEDED = "Media source exceeded the elapsed download budget"
 TEXT_INSTEAD_OF_MEDIA = "the source returned a text page instead of media"
 # archive/video_page_download.py exits with this status when a downloaded source
@@ -267,7 +276,7 @@ def _open_direct_media(request: Request, *, timeout: float, max_bytes: int | Non
             "url": request.full_url,
             "headers": dict(request.header_items()),
             "path": str(path),
-            "timeout": remaining,
+            "timeout": min(remaining, MEDIA_STALL_TIMEOUT_SECONDS),
             "max_bytes": (
                 settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES if max_bytes is None else max_bytes
             ),
@@ -318,7 +327,11 @@ def _open_direct_media(request: Request, *, timeout: float, max_bytes: int | Non
             error.safe_detail = TEXT_INSTEAD_OF_MEDIA
             raise error
         headers = Message()
-        headers["Content-Type"] = metadata["content_type"]
+        headers["Content-Type"] = (
+            DEFAULT_AUDIO_CONTENT_TYPE
+            if metadata["content_type"] in MP3_CONTENT_TYPE_ALIASES
+            else metadata["content_type"]
+        )
         with path.open("rb") as source:
             yield addinfourl(source, headers, metadata["url"])
 
@@ -342,12 +355,19 @@ def _archive_direct_audio(item: Item, source_url: str, deadline: float) -> Archi
             final_url = response.geturl() or source_url
             content_type = (response.headers.get_content_type() or "").lower()
             suffix = _detect_audio_suffix(url=final_url, content_type=content_type)
+            if not suffix and content_type in GENERIC_CONTENT_TYPES:
+                # A redirect to a nameless address: the requested one still names the type.
+                suffix = _detect_audio_suffix(url=source_url, content_type="")
             if not suffix:
                 raise MediaArchivalError(
                     f"Unsupported media type for archival: {content_type or 'unknown'}"
                 )
 
-            normalized_content_type = content_type or _content_type_for_audio_suffix(suffix)
+            normalized_content_type = (
+                _content_type_for_audio_suffix(suffix)
+                if content_type in GENERIC_CONTENT_TYPES
+                else content_type
+            )
             # The downloader child already stopped at the byte limit; upload its
             # file as it is instead of copying it to a second temporary file.
             total_bytes = os.fstat(response.fileno()).st_size
@@ -520,12 +540,18 @@ def _download_direct_video_source(
         final_url = response.geturl() or source_url
         content_type = (response.headers.get_content_type() or "").lower()
         suffix = _detect_video_suffix(url=final_url, content_type=content_type)
+        if not suffix and content_type in GENERIC_CONTENT_TYPES:
+            suffix = _detect_video_suffix(url=source_url, content_type="")
         if not suffix:
             raise MediaArchivalError(
                 f"Unsupported video media type for archival: {content_type or 'unknown'}"
             )
 
-        normalized_content_type = content_type or _content_type_for_video_suffix(suffix)
+        normalized_content_type = (
+            _content_type_for_video_suffix(suffix)
+            if content_type in GENERIC_CONTENT_TYPES
+            else content_type
+        )
         total_bytes = 0
         source_path = temp_dir / f"source{suffix}"
         with source_path.open("wb") as source_file:
@@ -579,7 +605,12 @@ def _download_supported_video_page_audio_source(
         "noprogress": True,
         "quiet": True,
         "restrictfilenames": True,
-        "socket_timeout": timeout,
+        "socket_timeout": min(timeout, MEDIA_STALL_TIMEOUT_SECONDS),
+        # Resume after a stalled or dropped connection; as a library, yt-dlp does not.
+        "retries": YTDLP_RETRIES,
+        "fragment_retries": YTDLP_RETRIES,
+        # Fail (and try again later) rather than archive audio with a gap in it.
+        "skip_unavailable_fragments": False,
     }
     js_runtimes = _youtube_dl_js_runtimes_option(settings.ARCHIVE_MEDIA_YTDLP_JS_RUNTIMES)
     if js_runtimes:

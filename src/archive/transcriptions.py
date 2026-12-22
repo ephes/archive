@@ -25,6 +25,7 @@ from archive.api_responses import (
 from archive.classification import resolve_media_sources_for_item
 from archive.media_archival import (
     DIRECT_MEDIA_BUDGET_EXCEEDED,
+    GENERIC_CONTENT_TYPES,
     MediaArchivalError,
     MediaSizeLimitError,
     _open_direct_media,
@@ -295,6 +296,8 @@ def _download_remote_media(
             content_type = (response.headers.get_content_type() or "").lower()
             final_url = response.geturl() or source_url
             suffix = _detect_suffix(url=final_url, content_type=content_type)
+            if not suffix and content_type in GENERIC_CONTENT_TYPES:
+                suffix = _detect_suffix(url=source_url, content_type="")
             if not suffix:
                 raise TranscriptionGenerationError(
                     f"Unsupported media type for transcription: {content_type or 'unknown'}"
@@ -315,7 +318,7 @@ def _download_remote_media(
         raise TranscriptionGenerationError("Media source exceeded 25 MiB transcription limit")
 
     guessed_content_type = content_type or SUPPORTED_SUFFIXES[suffix]
-    if guessed_content_type == "application/octet-stream":
+    if guessed_content_type in GENERIC_CONTENT_TYPES:
         guessed_content_type = SUPPORTED_SUFFIXES[suffix]
 
     return DownloadedMedia(

@@ -394,6 +394,10 @@ def test_archive_item_audio_downloads_supported_youtube_page_audio_directly(
     }
     assert _FakeYoutubeDL.instances[0].options["noprogress"] is True
     assert _FakeYoutubeDL.instances[0].options["quiet"] is True
+    assert _FakeYoutubeDL.instances[0].options["socket_timeout"] == 60
+    assert _FakeYoutubeDL.instances[0].options["retries"] == 5
+    assert _FakeYoutubeDL.instances[0].options["fragment_retries"] == 5
+    assert _FakeYoutubeDL.instances[0].options["skip_unavailable_fragments"] is False
     assert _FakeYoutubeDL.instances[0].options["js_runtimes"] == {
         "node": {},
         "deno": {},

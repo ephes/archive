@@ -17,10 +17,13 @@ from archive.api_responses import (
     read_api_response,
     safe_api_error,
 )
-from archive.direct_media_download import unpack_gzip
-from archive.metadata import REQUEST_HEADERS
+from archive.metadata import (
+    REQUEST_HEADERS,
+    MetadataExtractionError,
+    UnsupportedPageTypeError,
+    _open_metadata_url,
+)
 from archive.models import Item
-from archive.safe_fetch import open_public_url
 from archive.upstream_http import open_authenticated_url as urlopen
 
 logger = logging.getLogger(__name__)
@@ -278,26 +281,23 @@ def extract_summary_source_from_url(
     max_chars: int = MAX_SUMMARY_INPUT_CHARS,
     truncate_oversized: bool = False,
 ) -> SummarySource:
-    """Extract page text. Larger pages fail unless ``truncate_oversized`` allows
-    using their first 1 MiB (summaries only excerpt a few thousand characters)."""
+    """Extract page text within ``timeout`` seconds in total. Larger pages fail unless
+    ``truncate_oversized`` allows using their first 1 MiB (summaries only excerpt a
+    few thousand characters)."""
+    limit = MAX_SUMMARY_SOURCE_BYTES + 1
     request = Request(url, headers=REQUEST_HEADERS)
     try:
-        with open_public_url(request, timeout=timeout) as response:
+        with _open_metadata_url(
+            request, timeout=timeout, max_bytes=limit, plain_text=True
+        ) as response:
             content_type = response.headers.get_content_type()
             charset = response.headers.get_content_charset() or "utf-8"
-            if not _is_text_source(content_type):
-                # Media and other binary bodies carry no summary text; do not download them.
-                return SummarySource()
-            limit = MAX_SUMMARY_SOURCE_BYTES + 1
-            payload = unpack_gzip(response, limit).read(limit)
-    except HTTPError as exc:
-        raise SummaryGenerationError(
-            f"{safe_api_error(exc)} while fetching summary source"
-        ) from None
-    except URLError as exc:
-        raise SummaryGenerationError(
-            f"Could not fetch summary source: {safe_api_error(exc)}"
-        ) from None
+            payload = response.read(limit)
+    except UnsupportedPageTypeError:
+        # Media and other binary bodies carry no summary text and are not downloaded.
+        return SummarySource()
+    except MetadataExtractionError as exc:
+        raise SummaryGenerationError(f"Could not fetch summary source: {exc.safe_detail}") from None
     except OSError as exc:
         raise SummaryGenerationError(
             f"Could not fetch summary source: {safe_api_error(exc)}"
@@ -312,15 +312,11 @@ def extract_summary_source_from_url(
         # bytes.decode admits text codecs only; remote codec names must never
         # escape the source error boundary or appear in stored diagnostics.
         text = payload.decode(charset, errors="replace")
-    except (LookupError, UnicodeError):
+    except (LookupError, ValueError):
         raise SummaryGenerationError("Summary source charset is unsupported or invalid") from None
     if content_type.startswith("text/plain"):
         return SummarySource(extracted_text=_truncate_text(text, max_chars=max_chars))
     return extract_summary_source_from_html(text, max_chars=max_chars)
-
-
-def _is_text_source(content_type: str) -> bool:
-    return content_type.startswith("text/plain") or "html" in content_type or "xml" in content_type
 
 
 def extract_summary_source_from_html(

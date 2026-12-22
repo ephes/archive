@@ -101,6 +101,8 @@ def main() -> None:
                     original_url="https://example.test/target.mp4",
                     media_url="https://example.test/target.mp4",
                     kind=ItemKind.VIDEO,
+                    # Without one, archiving the audio would also queue a transcription.
+                    transcript="Synthetic transcript",
                     archived_video_path="shared/video.mp4",
                     **{**complete, "media_archive_status": Status.PENDING},
                 )

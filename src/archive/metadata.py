@@ -47,7 +47,19 @@ REQUEST_HEADERS = {
 
 
 class MetadataExtractionError(RuntimeError):
-    pass
+    # Fixed-shape fetch diagnostic (no URL, host or upstream text).
+    safe_detail = "download failed"
+
+
+class UnsupportedPageTypeError(MetadataExtractionError):
+    """The address answered with something other than a readable page."""
+
+
+class PageFetchTimeoutError(MetadataExtractionError):
+    safe_detail = "exceeded the total timeout"
+
+    def __init__(self) -> None:
+        super().__init__("Metadata fetch exceeded the total timeout")
 
 
 # WDR/ARD mediathek pages embed the real enclosure in an inline (non-JSON-LD)
@@ -264,21 +276,32 @@ class _MetadataHTMLParser(HTMLParser):
 
 
 @contextmanager
-def _open_metadata_url(request: Request, *, timeout: float):
-    """Kill and reap the fetch subprocess at one whole-transfer deadline."""
+def _open_metadata_url(
+    request: Request,
+    *,
+    timeout: float,
+    max_bytes: int | None = None,
+    plain_text: bool = False,
+):
+    """Kill and reap the fetch subprocess at one whole-transfer deadline.
+
+    ``plain_text`` is for reading the page's text: it also admits ``text/plain`` (the
+    default for a missing type) and refuses a body cut off before its declared length.
+    """
     deadline = monotonic() + timeout
     with TemporaryDirectory(prefix="archive-metadata-") as directory:
         path = Path(directory) / "source"
         remaining = deadline - monotonic()
         if remaining <= 0:
-            raise MetadataExtractionError("Metadata fetch exceeded the total timeout")
+            raise PageFetchTimeoutError
         options = {
             "url": request.full_url,
             "headers": dict(request.header_items()),
             "path": str(path),
             "timeout": remaining,
-            "max_bytes": MAX_METADATA_BYTES,
+            "max_bytes": MAX_METADATA_BYTES if max_bytes is None else max_bytes,
             "metadata": True,
+            "plain_text": plain_text,
         }
         try:
             result = run_download(
@@ -289,9 +312,9 @@ def _open_metadata_url(request: Request, *, timeout: float):
                 timeout=remaining,
             )
         except subprocess.TimeoutExpired as exc:
-            raise MetadataExtractionError("Metadata fetch exceeded the total timeout") from exc
+            raise PageFetchTimeoutError from exc
         if monotonic() >= deadline:
-            raise MetadataExtractionError("Metadata fetch exceeded the total timeout")
+            raise PageFetchTimeoutError
         try:
             info = json.loads(result.stdout)
         except (ValueError, TypeError) as exc:
@@ -299,13 +322,20 @@ def _open_metadata_url(request: Request, *, timeout: float):
         if not isinstance(info, dict):
             raise MetadataExtractionError("Metadata downloader returned an invalid result")
         if result.returncode:
+            if info.get("unsupported_type") is True:
+                raise UnsupportedPageTypeError(f"Could not fetch metadata: {info.get('error')}")
             if isinstance(info.get("http_status"), int):
-                raise MetadataExtractionError(f"HTTP {info['http_status']} while fetching metadata")
-            if isinstance(info.get("url_reason"), str):
-                raise MetadataExtractionError(f"Could not fetch metadata: {info['url_reason']}")
-            raise MetadataExtractionError(
-                f"Could not fetch metadata: {str(info.get('error', 'download failed'))[:500]}"
-            )
+                message = f"HTTP {info['http_status']} while fetching metadata"
+            elif isinstance(info.get("url_reason"), str):
+                message = f"Could not fetch metadata: {info['url_reason']}"
+            else:
+                message = (
+                    f"Could not fetch metadata: {str(info.get('error', 'download failed'))[:500]}"
+                )
+            error = MetadataExtractionError(message)
+            if isinstance(info.get("safe_error"), str):
+                error.safe_detail = info["safe_error"]
+            raise error
         final_url = info.get("url")
         content_type = info.get("content_type")
         charset = info.get("charset")

@@ -25,6 +25,18 @@
   or author failed with an encoding error and left the item processing.
 - Unpack pages that a server sends as gzip without being asked; their title, summary source and
   article-audio text used to be empty or garbled.
+- Stop the worker after its current step instead of after all remaining steps of the item. A deploy
+  during media work used to leave the item in `processing` for more than four hours.
+- Fetch links and media whose address contains spaces, umlauts or other non-ASCII characters; they
+  used to be accepted and then fail in every step.
+- Give up on a media server that sends nothing for 60 seconds (previously up to the whole budget,
+  an hour or more, during which no other item was processed), and let YouTube downloads resume
+  after a stalled or dropped connection. A YouTube download with a missing fragment now fails
+  instead of being archived with a gap.
+- Archive and transcribe audio sent as `audio/mp3` or `audio/x-mp3`, and media whose named address
+  redirects to an unnamed one without a specific type.
+- Limit the page fetch for summaries and article audio to one total timeout, and summarize without
+  page text when the page breaks off; this used to fail the whole summary.
 - Save admin edits while a transcript or article-audio job is running; the next status request
   time no longer counts as a change to the item.
 

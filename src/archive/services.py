@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
@@ -293,6 +294,7 @@ def enrich_item_metadata(
     media_archive_timeout: int = 300,
     transcription_timeout: int = 300,
     article_audio_timeout: int = 30,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> bool:
     using = item._state.db or router.db_for_write(Item, instance=item)
     # Only resume stages acquired by this pass. Pending stages that become
@@ -319,6 +321,12 @@ def enrich_item_metadata(
     )
     try:
         for stage, enrich, budget in stages:
+            if should_stop():
+                # Hand the steps not begun yet back to the queue; a restarted worker
+                # would otherwise wait for this attempt's stale-processing window.
+                if owned and started_at is not None:
+                    recover_processing_item(item.pk, expected_started_at=started_at)
+                break
             field = f"{stage}_status"
             with transaction.atomic(using=using):
                 item.refresh_from_db(from_queryset=Item.objects.using(using).select_for_update())

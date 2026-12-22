@@ -72,7 +72,7 @@ def model(monkeypatch, settings):
     def unreachable(*args, **kwargs):
         raise OSError("synthetic: no page")
 
-    monkeypatch.setattr(summaries, "open_public_url", unreachable)
+    monkeypatch.setattr(summaries, "_open_metadata_url", unreachable)
     return calls
 
 
@@ -82,7 +82,7 @@ def _messages(body: bytes) -> list[dict]:
 
 def test_oversized_html_summary_source_uses_its_first_mebibyte(monkeypatch):
     context, response = _page_response(_oversized_video_page(), "text/html; charset=utf-8")
-    monkeypatch.setattr(summaries, "open_public_url", lambda *a, **kw: context)
+    monkeypatch.setattr(summaries, "_open_metadata_url", lambda *a, **kw: context)
 
     source = summaries.extract_summary_source_from_url(
         "https://video.example.test/watch", truncate_oversized=True
@@ -96,28 +96,17 @@ def test_oversized_html_summary_source_uses_its_first_mebibyte(monkeypatch):
 def test_oversized_source_stays_refused_without_truncation(monkeypatch):
     # Article audio reads whole articles aloud: a prefix would silently cut them.
     context, _ = _page_response(_oversized_video_page(), "text/html")
-    monkeypatch.setattr(summaries, "open_public_url", lambda *a, **kw: context)
+    monkeypatch.setattr(summaries, "_open_metadata_url", lambda *a, **kw: context)
 
     with pytest.raises(summaries.SummaryGenerationError, match="1 MiB"):
         summaries.extract_summary_source_from_url("https://video.example.test/watch")
-
-
-@pytest.mark.parametrize("content_type", ["audio/mpeg", "video/mp4", "application/octet-stream"])
-def test_non_text_summary_source_is_not_downloaded(monkeypatch, content_type):
-    context, response = _page_response(b"\0" * 2048, content_type)
-    monkeypatch.setattr(summaries, "open_public_url", lambda *a, **kw: context)
-
-    source = summaries.extract_summary_source_from_url("https://media.example.test/episode")
-
-    assert source == summaries.SummarySource()
-    assert response.reads == []
 
 
 @pytest.mark.django_db
 def test_long_transcript_refresh_survives_oversized_page_and_long_reply(monkeypatch, model):
     """Item 111 shape: video, oversized watch page, 102 314-char generated transcript."""
     context, _ = _page_response(_oversized_video_page(), "text/html")
-    monkeypatch.setattr(summaries, "open_public_url", lambda *a, **kw: context)
+    monkeypatch.setattr(summaries, "_open_metadata_url", lambda *a, **kw: context)
     item = Item.objects.create(
         original_url="https://video.example.test/watch",
         kind=ItemKind.VIDEO,

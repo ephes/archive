@@ -15,10 +15,11 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import os
+import re
 import socket
 from contextlib import suppress
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse, urlsplit
 from urllib.request import (
     HTTPHandler,
     HTTPRedirectHandler,
@@ -47,6 +48,28 @@ def require_http_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme.lower() not in ALLOWED_SCHEMES or not parsed.hostname:
         raise BlockedFetchError("Only http and https URLs can be fetched")
+
+
+def ascii_url(url: str) -> str:
+    """The same address in the ASCII form HTTP needs, as browsers send it.
+
+    Percent-encodes spaces and non-ASCII characters, keeps existing ``%XX`` escapes
+    and writes an internationalized host in its ``xn--`` form. An address with
+    control characters is returned as it is, so that ``http.client`` refuses it.
+    """
+    if (url.isascii() and " " not in url) or re.search(r"[\x00-\x1f\x7f]", url):
+        return url
+    scheme, _, rest = url.partition("//")
+    netloc = urlsplit(url).netloc
+    userinfo, at, host_port = netloc.rpartition("@")
+    host, colon, port = host_port.partition(":")
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise BlockedFetchError("Host name is not valid") from None
+    path = re.sub(r"[^\x21-\x7e]+", lambda match: quote(match[0]), rest[len(netloc) :])
+    return f"{scheme}//{userinfo}{at}{host}{colon}{port}{path}"
 
 
 def check_resolved_address(host: str, address: str) -> None:
@@ -143,11 +166,17 @@ class _CheckedRedirectHandler(HTTPRedirectHandler):
 
 def open_public_url(request: Request, *, timeout: float) -> Any:
     """Open a third-party URL; raises ``OSError`` (``BlockedFetchError``) when refused."""
-    require_http_url(request.full_url)
+    url = request.full_url
+    require_http_url(url)
+    request.full_url = ascii_url(url)
     opener = build_opener(
         ProxyHandler({}),
         _CheckedHTTPHandler(),
         _CheckedHTTPSHandler(),
         _CheckedRedirectHandler(),
     )
-    return opener.open(request, timeout=timeout)
+    response = opener.open(request, timeout=timeout)
+    if response.url == request.full_url:
+        # Not redirected: callers compare and resolve against the address they gave.
+        response.url = url
+    return response

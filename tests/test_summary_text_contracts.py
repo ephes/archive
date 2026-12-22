@@ -179,3 +179,18 @@ def test_list_item_noise_floor_applies_to_whole_item(html, expected):
     source = summaries.extract_summary_source_from_html(html)
     chunks = source.extracted_text.split("\n\n") if source.extracted_text else []
     assert chunks == expected
+
+
+@pytest.mark.parametrize("quote", ["Only this quote is a paragraph.", "Quoted words. " * 14])
+def test_page_text_in_plain_blocks_counts_beside_a_lone_quote(quote):
+    essay = "The essay stands directly in a table cell. " * 60
+    html = f"<table><tr><td>{essay}<blockquote><p>{quote}</p></blockquote>{essay}</td></tr></table>"
+    source = summaries.extract_summary_source_from_html(html, max_chars=10_000)
+    assert quote.strip() in source.extracted_text
+    assert source.extracted_text.count("The essay stands") == 120
+
+
+def test_short_post_is_kept_without_the_menu_in_plain_blocks():
+    post = "A short post of one sentence, complete as it is."
+    html = f"<div>{'Menu entry ' * 150}</div><p>{post}</p>"
+    assert summaries.extract_summary_source_from_html(html).extracted_text == post

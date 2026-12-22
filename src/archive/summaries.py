@@ -40,6 +40,7 @@ MAX_SUMMARY_HTML_DEPTH = 4096
 # Text found only in forms or plain blocks is article text from this length on; less is
 # usually a loading notice, a login or a newsletter form.
 MIN_FALLBACK_SOURCE_CHARS = 200
+MIN_FALLBACK_BESIDE_PARAGRAPHS_CHARS = 2_000
 MAX_SUMMARY_INPUT_CHARS = 12_000
 MAX_ARTICLE_AUDIO_SOURCE_CHARS = 100_000
 MAX_TRANSCRIPT_INPUT_CHARS = 8_000
@@ -366,16 +367,19 @@ def extract_summary_source_from_html(
     parser.feed(html)
     parser.close()
     text = "\n\n".join(parser.text_chunks)
-    if not text:
-        text = _fallback_page_text(html)
+    if len(text) < MIN_FALLBACK_SOURCE_CHARS:
+        # Little text may be a quote in an essay without paragraphs, or a short post,
+        # which would only gain menus and forms; only the essay has much other text.
+        min_chars = MIN_FALLBACK_BESIDE_PARAGRAPHS_CHARS if text else MIN_FALLBACK_SOURCE_CHARS
+        text = _fallback_page_text(html, min_chars=min_chars) or text
     return SummarySource(
         meta_description=parser.meta_description,
         extracted_text=_truncate_text(text, max_chars=max_chars),
     )
 
 
-def _fallback_page_text(html: str) -> str:
-    """Text of a page without any paragraph outside a form, or ``""``.
+def _fallback_page_text(html: str, *, min_chars: int) -> str:
+    """Text of a page with hardly any paragraph outside a form, or ``""``.
 
     Older sites wrap the whole page in one form; others write text straight into
     plain blocks. The narrower reading comes first, since blocks also hold menus.
@@ -388,7 +392,7 @@ def _fallback_page_text(html: str) -> str:
         except SummaryGenerationError:
             continue
         text = "\n\n".join(parser.text_chunks)
-        if len(text) >= MIN_FALLBACK_SOURCE_CHARS:
+        if len(text) >= min_chars:
             return text
     return ""
 

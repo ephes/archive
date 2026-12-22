@@ -2070,10 +2070,12 @@ dropped as navigation/share noise; paragraphs,
 headings and nested items are kept at any length. Navigation, scripts and the
 existing ignored containers remain excluded. An omitted `</head>` ends at `<body>` or the
 first element that cannot be in a head.
-If a page yields no text this way, it is read again including forms, and then including text
-that stands directly in plain blocks such as `<div>` and table cells; buttons, selects and
-text areas stay excluded. Such text counts only from 200 characters on, because less is
-usually a loading notice or a newsletter form.
+If a page yields fewer than 200 characters this way, it is read again including forms, and then
+including text that stands directly in plain blocks such as `<div>` and table cells; buttons,
+selects and text areas stay excluded. Such text counts only from 200 characters on, because less
+is usually a loading notice or a newsletter form, and only from 2,000 characters on if the first
+reading found any text: an essay whose only paragraph is a quote is read in full, while a short
+post does not gain the menus around it.
 Open text/list container lookup and closure use linear total stack work, including
 omitted and unmatched end tags. At most 4,096 such containers may be open at once;
 excess nesting refuses the whole source with a fixed error, without using partial

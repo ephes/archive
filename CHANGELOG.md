@@ -42,7 +42,8 @@
   character set a page declares itself when the HTTP header names none (umlauts used to be
   destroyed). Stored titles do not change.
 - Find the page text when `</head>` is omitted, when the whole page sits in one form, and when the
-  text stands in plain blocks without paragraphs; the summary and article audio used to miss it.
+  text stands in plain blocks without paragraphs, also when a quote is the page's only paragraph;
+  the summary and article audio used to miss it.
 - Keep a transcription job that waits in Voxhelm's queue for up to 24 hours (previously 2 hours
   including the wait, after which the finished transcript was never fetched). A running job keeps
   its limit, now counted from its start.

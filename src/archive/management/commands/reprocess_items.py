@@ -131,7 +131,8 @@ class Command(BaseCommand):
             # another step, so a poll time cannot reliably delay it.
             raise CommandError("--stagger does not apply to --only article_audio.")
         if stagger and step == "transcript":
-            # Transcription has no retry time: the worker claims every pending transcript.
+            # A re-queued transcript starts right away: only a running job or a failed
+            # attempt sets its poll time.
             raise CommandError("--stagger does not apply to --only transcript.")
         if regenerate and step not in {"transcript", "summary"}:
             raise CommandError("--regenerate only applies to --only transcript or summary.")

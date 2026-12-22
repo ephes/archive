@@ -1069,8 +1069,8 @@ just manage reprocess_items --ids 111 --only summary --regenerate --dry-run
   with `--stagger 60`, 25 items are spread over 24 minutes. The worker claims items one at a
   time, and a retry that fails again falls back to the normal backoff. Not available for
   `article_audio`: the worker runs pending article audio whenever it processes the item for
-  another step, so no due time can hold it back. Not available for `transcript` either: the
-  worker claims every pending transcript right away (a running batch job only at its poll time).
+  another step, so no due time can hold it back. Not available for `transcript` either: a
+  re-queued transcript starts right away.
   Staggering must be nonnegative, and the entire prospective schedule for currently
   eligible items must fit the datetime range before any item is changed, including
   article-audio holds. Invalid schedules raise a command error, also in dry-run mode.

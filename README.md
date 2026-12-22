@@ -1486,11 +1486,12 @@ says so too) and transcribed again once the new source is archived. The old text
 one replaces it, which then refreshes generated summaries and tags as after any new transcript;
 existing article audio is not made again. If the transcription fails for good, the step is `failed`
 and the old, marked text stays; start it again with `reprocess_items --only transcript` or
-`Reprocess selected items`. While the mark is set, no summary is written from the old text. A
-transcript entered by hand is never marked or replaced, and entering one removes the mark. The new
-transcript is requested only from a host listed in `ARCHIVE_FREE_API_HOSTS`, also when the step is
-started again by hand; otherwise the step is `failed` with that reason. Sources exchanged before
-this release are not picked up: use `reprocess_items --only transcript --regenerate`.
+`Reprocess selected items`. If archiving the new source failed, start that step first (`--only
+media_archive`). While the mark is set, no summary is written from the old text. A transcript
+entered by hand is never marked or replaced, and entering one removes the mark. The new transcript
+is requested only from a host listed in `ARCHIVE_FREE_API_HOSTS`, also when the step is started
+again by hand; otherwise the step is `failed` with that reason. Sources exchanged before this
+release are not picked up: use `reprocess_items --only transcript --regenerate`.
 
 Browsers submit line breaks in text areas as CRLF. The form stores them as LF and does not take the
 difference for an edit, so saving an item leaves its multi-line generated texts marked as generated.

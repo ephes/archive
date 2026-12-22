@@ -303,13 +303,13 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     transcription_max_gap_seconds(settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS)
     transcription_max_job_age_seconds(settings.ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS)
     using = _database(item)
-    if item.has_current_transcript or not can_transcribe_item(item):
+    if _nothing_to_transcribe(item):
         captured_skip = _failure_state(item, "transcript")
         with transaction.atomic(using=using):
             _lock_and_refresh(item, using)
             if _item_state(item, captured_skip) != captured_skip:
                 return True
-            if item.has_current_transcript or not can_transcribe_item(item):
+            if _nothing_to_transcribe(item):
                 item.save(
                     using=using,
                     update_fields=set_fields(
@@ -327,12 +327,13 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     stored_job = _stored_transcript_job(item)
     try:
         if stored_job is None:
-            if (item.transcript_outdated or item.transcript_retry_count) and not _is_free_api(
-                settings.ARCHIVE_TRANSCRIPTION_API_BASE
-            ):
-                raise TranscriptionGenerationError(
-                    RENEWAL_MAY_COST if item.transcript_outdated else RETRY_MAY_COST
-                )
+            if not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE):
+                if item.transcript_outdated:
+                    refusal = TranscriptionGenerationError(RENEWAL_MAY_COST)
+                    refusal.api_called = False
+                    raise refusal
+                if item.transcript_retry_count:
+                    raise TranscriptionGenerationError(RETRY_MAY_COST)
             transcript = generate_item_transcript(item=item, timeout=timeout)
         else:
             # Poll the running job; never upload the audio again for it.
@@ -377,6 +378,13 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
         return True
 
 
+def _nothing_to_transcribe(item: Item) -> bool:
+    if item.transcript_outdated:
+        # Until the new source is archived, other media of the item could stand in for it.
+        return not item.has_archived_audio
+    return item.has_transcript or not can_transcribe_item(item)
+
+
 def _stored_transcript_job(item: Item) -> BatchTranscriptionJob | None:
     """Return the item's running batch job, unless it was made for an older source."""
     job_id = item.transcript_job_id.strip()
@@ -399,7 +407,7 @@ def _requeue_transcript_for_archived_media(item: Item) -> list[str]:
 
     YouTube pages and large audio files have no transcribable source until then.
     """
-    if item.has_current_transcript or not can_transcribe_item(item):
+    if _nothing_to_transcribe(item):
         return []
     if item.transcript_status not in {EnrichmentStatus.COMPLETE, EnrichmentStatus.FAILED}:
         # Queued, or waiting for a scheduled retry, which will use the archived file.

@@ -266,6 +266,10 @@ def test_other_media_does_not_stand_in_for_audio_that_is_not_archived_yet(pipeli
     edit(item, audio_url="https://example.com/right.opus")
     run_worker(item)
     assert (item.transcript, item.transcript_outdated, pipeline.transcribed) == (OLD, True, 0)
+    args = ("--ids", str(item.pk), "--only", "transcript", "--regenerate")
+    call_command("reprocess_items", *args, stdout=StringIO())
+    run_worker(item)
+    assert (item.transcript, item.transcript_outdated, pipeline.transcribed) == (OLD, True, 0)
     pipeline.archive_error = None
     run_worker(item)
     assert (item.transcript, item.transcript_outdated) == ("New transcript", False)
@@ -306,6 +310,7 @@ def test_service_that_may_charge_is_not_asked(pipeline, edit, settings):
     assert (item.transcript, item.transcript_outdated) == (OLD, True)
     assert item.transcript_status == Status.FAILED
     assert "may cost" in item.transcript_error
+    assert item.transcript_retry_count == 0  # nothing was sent
     call_command("reprocess_items", "--ids", str(item.pk), "--only", "transcript")
     run_worker(item)
     assert (item.transcript_status, item.transcript_outdated) == (Status.FAILED, True)

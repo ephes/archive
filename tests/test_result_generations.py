@@ -136,7 +136,10 @@ def test_stale_no_work_instance_cannot_complete_current_work(stage, change, monk
     )
     assert function(item)
     item.refresh_from_db()
-    assert getattr(item, f"{stage}_status") == Status.PROCESSING
+    # Work that an edit brought runs next; a newer attempt keeps its claim.
+    assert getattr(item, f"{stage}_status") == (
+        Status.PENDING if change == "eligibility" else Status.PROCESSING
+    )
     assert item.transcript == updates.get("transcript", "Manual words")
     assert item.short_summary == updates.get("short_summary", "Manual")
     assert not ProcessingEvent.objects.filter(item_id=item.pk).exists()

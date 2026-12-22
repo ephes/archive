@@ -98,6 +98,57 @@ def test_stale_failure_preserves_current_state(monkeypatch, settings, stage, cha
         assert getattr(item, f"{stage}_retry_count") == 0
 
 
+@pytest.mark.parametrize(
+    "stage,updates,expected",
+    [
+        ("summary", {"title": "Edited"}, Status.PENDING),
+        ("transcript", {"audio_url": "https://example.test/other.mp3"}, Status.PENDING),
+        # Still nothing to transcribe: the queue would never pick a pending step up.
+        ("transcript", {"kind": ItemKind.QUOTE}, Status.COMPLETE),
+    ],
+)
+def test_edit_while_a_step_without_work_settles(monkeypatch, stage, updates, expected):
+    item = idle_item(
+        short_summary="Short",
+        long_summary="Long",
+        tags="tag",
+        processing_started_at=timezone.now(),
+        **{f"{stage}_status": Status.PROCESSING},
+    )
+    check = {"summary": "summary_generation_needed", "transcript": "_nothing_to_transcribe"}[stage]
+    original = getattr(services, check)
+    edits = []
+
+    def edit_after_check(checked):
+        result = original(checked)
+        if not edits:
+            edits.append(Item.objects.filter(pk=item.pk).update(**updates))
+        return result
+
+    monkeypatch.setattr(services, check, edit_after_check)
+    assert STAGE_CALLS[stage][1](item)
+    item.refresh_from_db()
+    assert edits == [1]
+    assert getattr(item, f"{stage}_status") == expected
+    assert item.processing_started_at is None
+    claimed = work_queue.claim_pending_item()
+    assert (claimed is not None) == (expected == Status.PENDING)
+
+
+def test_failed_transcript_of_audio_removed_meanwhile_is_settled(monkeypatch, settings):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = FREE
+    item = attempt("transcript")
+
+    def fail(**kwargs):
+        Item.objects.filter(pk=item.pk).update(audio_url="", kind=ItemKind.LINK)
+        raise OSError("request failed")
+
+    monkeypatch.setattr(services, "generate_item_transcript", fail)
+    services.enrich_item_transcript(item)
+    item.refresh_from_db()
+    assert (item.transcript_status, item.processing_started_at) == (Status.COMPLETE, None)
+
+
 @pytest.mark.parametrize("outcome", ["exception", "failed"])
 @pytest.mark.parametrize("change", ["media_url", "notes", "input"])
 @pytest.mark.parametrize("stage", ["transcript", "article_audio"])

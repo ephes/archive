@@ -690,8 +690,9 @@ ready) use the same current-state fence as synthesis results. Before normalizing
 status or admitting a stored copy, they lock and refresh the row and compare its
 source, text, summary state, job/artifact, audio state/error/poll time and processing
 attempt with the observed generation. A superseded call refreshes its instance and
-returns without writes, a copy, synthesis or a health success event. This preserves
-newer holds, reclassification and replacement jobs. Copy publication also checks
+returns without a copy, synthesis or a health success event. If its attempt still holds
+the step, it returns the step to the queue and drops a speech job made for edited text;
+otherwise it writes nothing. This preserves newer holds, reclassification and replacement jobs. Copy publication also checks
 that authority after downloading; a superseded upload is discarded through the
 reservation/reference guards. Network and storage work remain outside this lock.
 
@@ -1704,7 +1705,8 @@ retry increments from the current row. Superseded failures return success, recor
 error or retry and do not update processing-health counters. If the attempt still holds the
 step and only its inputs changed, for example because the item was edited meanwhile, the
 step goes back to `pending` and runs again with the new input; the same applies to
-superseded media and article-audio results. A speech job whose status request
+superseded media and article-audio results, and to steps that had nothing to do. A transcript
+step left without anything to transcribe is `complete` instead. A speech job whose status request
 overlaps an edit of the text is dropped, so the next run submits the new text; after an edit
 between two status requests the job is kept. At a service that may charge, a failed
 transcription or speech submission stays the one attempt if the edit left its audio or text

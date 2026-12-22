@@ -151,6 +151,9 @@ def _requeue_superseded_attempt(item: Item, stage: str, expected: dict) -> None:
     ):
         return
     values: dict[str, object] = {status: EnrichmentStatus.PENDING}
+    if stage == "transcript" and _nothing_to_transcribe(item):
+        # The edit took the audio away, and the queue passes over such an item.
+        values = clean_step("transcript", EnrichmentStatus.COMPLETE)
     if (
         stage == "article_audio"
         and item.article_audio_job_id == expected["article_audio_job_id"]
@@ -249,7 +252,7 @@ def enrich_item_summaries(item: Item, timeout: int = 60) -> bool:
         captured_skip = _failure_state(item, "summary")
         with transaction.atomic(using=using):
             _lock_and_refresh(item, using)
-            if _item_state(item, captured_skip) != captured_skip:
+            if not _current_result(item, "summary", captured_skip):
                 return True
             if not summary_generation_needed(item):
                 item.save(
@@ -307,7 +310,7 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
         captured_skip = _failure_state(item, "transcript")
         with transaction.atomic(using=using):
             _lock_and_refresh(item, using)
-            if _item_state(item, captured_skip) != captured_skip:
+            if not _current_result(item, "transcript", captured_skip):
                 return True
             if _nothing_to_transcribe(item):
                 item.save(
@@ -598,7 +601,7 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
     ):
         with transaction.atomic(using=using):
             _lock_and_refresh(item, using)
-            if _item_state(item, captured) != captured:
+            if not _current_result(item, "article_audio", captured):
                 return True
             values = clean_step("article_audio", article_audio_target_status(item))
             generated = item.has_generated_article_audio

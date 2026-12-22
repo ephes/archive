@@ -53,7 +53,8 @@
   time no longer counts as a change to the item.
 - Run a step again right away when the item was edited while the step was running and then failed
   (summary, transcript, media archival, article audio), or when the edit made a finished download
-  or speech job outdated. The item used to stay in `processing` for more than four hours.
+  or speech job outdated. The same holds for an edit saved just before a step without work is
+  settled. The item used to stay in `processing` for more than four hours.
 - Retry the refresh of summaries from a transcript that arrived later after 5 minutes, 30 minutes
   and 2 hours. One failure used to leave the summary written without the transcript for good. The
   old summary stays until a new one succeeds; refreshes that failed earlier are not made up for.

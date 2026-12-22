@@ -70,7 +70,14 @@ def test_article_audio_fastpaths_preserve_concurrent_authority(monkeypatch, path
     for field, value in updates.items():
         assert getattr(current, field) == value
         assert getattr(item, field) == value
-    assert current.article_audio_status == updates.get("article_audio_status", Status.PROCESSING)
+    if change in {"kind", "source"}:
+        # The attempt still holds the step: run it again right away.
+        assert current.article_audio_status == Status.PENDING
+        assert current.processing_started_at is None
+    else:
+        assert current.article_audio_status == updates.get(
+            "article_audio_status", Status.PROCESSING
+        )
     assert current.article_audio_error == updates.get("article_audio_error", "old error")
     assert not current.article_audio_generated
     assert not ProcessingEvent.objects.filter(item_id=item.pk).exists()

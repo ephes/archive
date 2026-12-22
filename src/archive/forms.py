@@ -11,8 +11,8 @@ from archive.media_storage import schedule_retired_source_media_cleanup
 from archive.models import EnrichmentStatus, Item
 from archive.step_state import (
     apply_operator_kind_override,
+    mark_transcript_outdated,
     normalize_item_kind_dependent_statuses,
-    renew_transcript_for_source_change,
     reset_item_archive_for_source_change,
 )
 
@@ -39,6 +39,19 @@ class ArchiveAuthenticationForm(AuthenticationForm):
         )
 
 
+class _MultilineField(CharField):
+    """Text as stored: browsers submit its line breaks as CRLF, which alone is no edit."""
+
+    def to_python(self, value):
+        return super().to_python(value).replace("\r\n", "\n")
+
+    def has_changed(self, initial, data) -> bool:
+        return super().has_changed(self.to_python(initial), data)
+
+
+_MULTILINE_FIELDS = ("short_summary", "long_summary", "transcript", "tags", "notes")
+
+
 class ItemForm(ModelForm):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -63,6 +76,7 @@ class ItemForm(ModelForm):
             "podcast_feed_policy",
             "is_public",
         )
+        field_classes = dict.fromkeys(_MULTILINE_FIELDS, _MultilineField)
         widgets = {
             "short_summary": Textarea(attrs={"rows": 3}),
             "long_summary": Textarea(attrs={"rows": 6}),
@@ -96,7 +110,7 @@ class ItemForm(ModelForm):
                 self.retired_archive_media_paths = retired_paths
             # A new kind alone may drop the source, but never picks other audio.
             if not _SOURCE_URL_FIELDS.isdisjoint(self.changed_data):
-                renew_transcript_for_source_change(item)
+                mark_transcript_outdated(item)
         if is_new:
             normalize_item_kind_dependent_statuses(item)
 

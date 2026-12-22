@@ -32,8 +32,7 @@ Behaviour, configuration and operations are described in the [README](../README.
    - `transcriptions` decides how an item is transcribed: directly, by a new batch job or by
      asking after a stored one. `transcription_sources` chooses, loads and converts the audio;
      `transcription_api` is the client of the service, including the check of a batch result.
-   - `upstream_http` (requests with a key, kept on the configured origin, and which services are
-     free), `api_responses`
+   - `upstream_http` (requests with a key, kept on the configured origin), `api_responses`
      (reading, JSON, safe error texts) and `upstream_jobs` (checked job values) are shared by the
      clients of transcription, summary and article audio.
 6. **Reading**: `views` serves the pages and the search, `feeds` both RSS feeds and the week JSON,

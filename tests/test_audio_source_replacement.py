@@ -27,6 +27,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 FREE = "http://voxhelm.example.ts.net:8787/v1"
 PAID = "https://api.openai.com/v1"
 NOTE = "earlier audio source"
+OLD = "Old transcript\n\nin two paragraphs"
 
 
 class Pipeline:
@@ -84,11 +85,11 @@ def finished_episode(**fields):
         "archived_audio_path": "items/1/audio/old.mp3",
         "archived_audio_content_type": "audio/mpeg",
         "archived_audio_size_bytes": 10,
-        "transcript": "Old transcript",
+        "transcript": OLD,
         "transcript_generated": True,
         "short_summary": "Old short",
         "long_summary": "Old long",
-        "tags": "old",
+        "tags": "old\ntags",
         "short_summary_generated": True,
         "long_summary_generated": True,
         "tags_generated": True,
@@ -109,7 +110,12 @@ def edit(client, editor_user):
         url = reverse("admin:archive_item_change", args=[item.pk])
         form = client.get(url).context["adminform"].form
         data = {name: form[name].value() for name in form.fields}
-        data = {name: value for name, value in data.items() if value is not None}
+        # Like a browser, which submits line breaks in text areas as CRLF.
+        data = {
+            name: value.replace("\n", "\r\n") if isinstance(value, str) else value
+            for name, value in data.items()
+            if value is not None
+        }
         assert client.post(url, {**data, **changes}).status_code == 302
         item.refresh_from_db()
 
@@ -129,8 +135,8 @@ def test_new_source_renews_the_generated_transcript_and_summaries(pipeline, edit
     edit(item, audio_url="https://example.com/right.mp3")
 
     # Until the worker is done, the item shows the old text and says so.
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", True)
-    assert item.transcript_status == Status.PENDING
+    assert (item.transcript, item.transcript_outdated) == (OLD, True)
+    assert item.media_archive_status == Status.PENDING
     assert NOTE in client.get(item.get_absolute_url()).content.decode()
 
     run_worker(item)
@@ -189,7 +195,7 @@ def test_failed_transcription_keeps_the_old_text_marked(pipeline, edit, client, 
     edit(item, audio_url="https://example.com/right.mp3")
     run_worker(item, passes=6)
     assert pipeline.transcribed == attempts
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", True)
+    assert (item.transcript, item.transcript_outdated) == (OLD, True)
     assert (item.transcript_status, item.transcript_error) == (Status.FAILED, str(error))
     assert item.short_summary == "Old short"
     assert pipeline.summarized == []
@@ -216,7 +222,7 @@ def test_reprocessing_keeps_the_old_text_until_the_new_one_arrives(
         call_command("reprocess_items", "--ids", str(item.pk), "--only", "transcript", stdout=out)
         assert "cleared" not in out.getvalue()
     item.refresh_from_db()
-    assert (item.transcript, item.transcript_generated) == ("Old transcript", True)
+    assert (item.transcript, item.transcript_generated) == (OLD, True)
     assert (item.transcript_status, item.transcript_outdated) == (Status.PENDING, True)
 
     run_worker(item)
@@ -229,7 +235,7 @@ def test_running_batch_job_keeps_the_old_text_marked(pipeline, edit):
     pipeline.transcripts = ["pending", "New transcript"]
     edit(item, audio_url="https://example.com/right.mp3")
     run_worker(item)
-    assert (item.transcript, item.transcript_job_id) == ("Old transcript", "job-1")
+    assert (item.transcript, item.transcript_job_id) == (OLD, "job-1")
     assert (item.transcript_status, item.transcript_outdated) == (Status.PENDING, True)
     assert pipeline.summarized == []
     run_worker(item)
@@ -246,7 +252,7 @@ def test_source_that_only_the_archive_can_supply(pipeline, edit):
     pipeline.archive_error = MediaArchivalError("HTTP 503")
     edit(item, original_url="https://www.youtube.com/watch?v=newvideo02")
     run_worker(item)
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", True)
+    assert (item.transcript, item.transcript_outdated) == (OLD, True)
     assert pipeline.transcribed == 0
     pipeline.archive_error = None
     run_worker(item)
@@ -254,11 +260,22 @@ def test_source_that_only_the_archive_can_supply(pipeline, edit):
     assert item.short_summary == "New short"
 
 
+def test_other_media_does_not_stand_in_for_audio_that_is_not_archived_yet(pipeline, edit):
+    item = finished_episode(media_url="https://example.com/trailer.mp4")
+    pipeline.archive_error = MediaArchivalError("HTTP 503")
+    edit(item, audio_url="https://example.com/right.opus")
+    run_worker(item)
+    assert (item.transcript, item.transcript_outdated, pipeline.transcribed) == (OLD, True, 0)
+    pipeline.archive_error = None
+    run_worker(item)
+    assert (item.transcript, item.transcript_outdated) == ("New transcript", False)
+
+
 def test_source_removed_first_and_replaced_later(pipeline, edit):
     item = finished_episode()
     edit(item, audio_url="")
     run_worker(item)
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", True)
+    assert (item.transcript, item.transcript_outdated) == (OLD, True)
     edit(item, audio_url="https://example.com/right.mp3")
     run_worker(item)
     assert (item.transcript, item.transcript_outdated) == ("New transcript", False)
@@ -275,7 +292,8 @@ def test_source_removed_first_and_replaced_later(pipeline, edit):
 def test_edit_that_keeps_the_audio_keeps_the_transcript(pipeline, edit, changes):
     item = finished_episode()
     edit(item, **changes)
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", False)
+    assert (item.transcript, item.transcript_outdated) == (OLD, False)
+    assert (item.transcript_generated, item.tags_generated) == (True, True)
     assert item.transcript_status == Status.COMPLETE
 
 
@@ -285,9 +303,12 @@ def test_service_that_may_charge_is_not_asked(pipeline, edit, settings):
     edit(item, audio_url="https://example.com/right.mp3")
     run_worker(item, passes=3)
     assert item.archived_audio_path.endswith("new.mp3")
-    assert (item.transcript, item.transcript_outdated) == ("Old transcript", True)
+    assert (item.transcript, item.transcript_outdated) == (OLD, True)
     assert item.transcript_status == Status.FAILED
-    assert "may charge" in item.transcript_error
+    assert "may cost" in item.transcript_error
+    call_command("reprocess_items", "--ids", str(item.pk), "--only", "transcript")
+    run_worker(item)
+    assert (item.transcript_status, item.transcript_outdated) == (Status.FAILED, True)
     assert (pipeline.transcribed, pipeline.summarized) == (0, [])
 
 

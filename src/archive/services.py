@@ -14,9 +14,11 @@ from contextlib import suppress
 from copy import deepcopy
 from datetime import timedelta
 from functools import partial
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import router, transaction
+from django.http.request import validate_host
 from django.utils import timezone
 
 from archive.article_audio import (
@@ -71,7 +73,6 @@ from archive.transcriptions import (
     generate_item_transcript,
     transcription_job_ref,
 )
-from archive.upstream_http import is_free_api
 from archive.work_queue import (
     article_audio_ready,
     next_retry_at,
@@ -84,6 +85,7 @@ from archive.work_queue import recover_processing_items as recover_processing_it
 
 logger = logging.getLogger(__name__)
 RETRY_MAY_COST = "Automatic retry cancelled: the configured API is no longer listed as free"
+RENEWAL_MAY_COST = "The audio source changed, but a new transcript may cost money"
 # A batch job may wait this long in Voxhelm's queue before it is given up.
 TRANSCRIPT_JOB_MAX_WAIT_SECONDS = 24 * 60 * 60
 SOURCE_VERSION_FIELDS = (
@@ -325,10 +327,12 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     stored_job = _stored_transcript_job(item)
     try:
         if stored_job is None:
-            if item.transcript_retry_count and not is_free_api(
+            if (item.transcript_outdated or item.transcript_retry_count) and not _is_free_api(
                 settings.ARCHIVE_TRANSCRIPTION_API_BASE
             ):
-                raise TranscriptionGenerationError(RETRY_MAY_COST)
+                raise TranscriptionGenerationError(
+                    RENEWAL_MAY_COST if item.transcript_outdated else RETRY_MAY_COST
+                )
             transcript = generate_item_transcript(item=item, timeout=timeout)
         else:
             # Poll the running job; never upload the audio again for it.
@@ -381,6 +385,15 @@ def _stored_transcript_job(item: Item) -> BatchTranscriptionJob | None:
     return BatchTranscriptionJob(job_id=job_id, job_ref=item.transcript_job_ref)
 
 
+def _is_free_api(base_url: str) -> bool:
+    """Whether the operator lists the API's host as free of charge per request."""
+    try:
+        host = urlsplit(base_url).hostname or ""
+    except ValueError:
+        return False
+    return validate_host(host, settings.ARCHIVE_FREE_API_HOSTS)
+
+
 def _requeue_transcript_for_archived_media(item: Item) -> list[str]:
     """Transcribe the newly archived file when no earlier attempt produced its transcript.
 
@@ -391,11 +404,12 @@ def _requeue_transcript_for_archived_media(item: Item) -> list[str]:
     if item.transcript_status not in {EnrichmentStatus.COMPLETE, EnrichmentStatus.FAILED}:
         # Queued, or waiting for a scheduled retry, which will use the archived file.
         return []
-    attempted = item.transcript_status == EnrichmentStatus.FAILED and item.transcript_retry_count
-    if (attempted or item.transcript_outdated) and not is_free_api(
-        settings.ARCHIVE_TRANSCRIPTION_API_BASE
+    if (
+        item.transcript_status == EnrichmentStatus.FAILED
+        and item.transcript_retry_count
+        and not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     ):
-        # A service that may charge gets one attempt, and none to replace a transcript.
+        # The one attempt at a service that may charge has been made.
         return []
     return set_fields(
         item, {**clean_step("transcript", EnrichmentStatus.PENDING), "transcript_retry_count": 0}
@@ -590,7 +604,7 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
         return True
 
     # Asking for a job's state is always free; submitting a new job may not be.
-    retry = bool(item.article_audio_job_id.strip()) or is_free_api(
+    retry = bool(item.article_audio_job_id.strip()) or _is_free_api(
         settings.ARCHIVE_ARTICLE_AUDIO_API_BASE
     )
     try:
@@ -840,7 +854,7 @@ def _mark_transcript_failure(
     api_called: bool,
     audio_ref: str,
 ) -> bool:
-    free = is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
+    free = _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     using = _database(item)
     with transaction.atomic(using=using):
         fields = None

@@ -16,6 +16,7 @@ def add_later_columns():
             "enrichment_retry_at datetime NULL",
             "transcript_retry_count smallint unsigned NOT NULL DEFAULT 0",
             "article_audio_retry_count smallint unsigned NOT NULL DEFAULT 0",
+            "transcript_outdated bool NOT NULL DEFAULT 0",
         ):
             cursor.execute("ALTER TABLE archive_item ADD COLUMN " + column)
 """

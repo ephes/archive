@@ -11,13 +11,10 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from datetime import datetime
 
-from django.conf import settings
-
 from archive.classification import CURRENT_CLASSIFICATION_ENGINE_VERSION, ClassificationDecision
 from archive.media_archival import can_archive_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.transcriptions import can_transcribe_item
-from archive.upstream_http import is_free_api
 
 # No Voxhelm batch transcription job in flight. A stored job is polled on later passes.
 _NO_TRANSCRIPT_JOB = {
@@ -200,28 +197,19 @@ def reset_item_archive_for_source_change(item: Item) -> tuple[tuple[str, ...], l
     return retired_paths, changed + normalize_media_archive_status(item)
 
 
-def renew_transcript_for_source_change(item: Item) -> list[str]:
-    """Mark a generated transcript of the previous audio source and queue its replacement.
+def mark_transcript_outdated(item: Item) -> list[str]:
+    """Mark a generated transcript of the previous audio source as outdated.
 
-    The old text stays until the new one is there; that also refreshes generated summaries.
+    Archiving the new source queues the transcript step again. The old text stays until the
+    new one is there, which also refreshes generated summaries.
     """
     if not (item.has_transcript and item.transcript_generated):
         return []
-    # Without a transcribable source yet, archiving the new one queues the step.
-    ready = can_transcribe_item(item)
     values = {
-        **clean_step(
-            "transcript", EnrichmentStatus.PENDING if ready else EnrichmentStatus.COMPLETE
-        ),
+        **clean_step("transcript", EnrichmentStatus.COMPLETE),
         "transcript_retry_count": 0,
         "transcript_outdated": True,
     }
-    if not is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE):
-        values["transcript_status"] = EnrichmentStatus.FAILED
-        values["transcript_error"] = (
-            "The audio source changed; the transcription API may charge, "
-            "so no new transcript was requested"
-        )
     return set_fields(item, values)
 
 

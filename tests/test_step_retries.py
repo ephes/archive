@@ -24,7 +24,7 @@ from archive.metadata import ExtractedMetadata
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind
 from archive.remote_fetch import MetadataExtractionError
-from archive.summaries import GeneratedSummary
+from archive.summaries import GeneratedSummary, SummaryGenerationError
 from archive.transcription_api import TranscriptionJobFailed
 from archive.transcription_sources import TranscriptionGenerationError
 from archive.transcriptions import generate_item_transcript
@@ -550,6 +550,158 @@ def test_metadata_retry_keeps_the_error_of_failed_article_audio(voxhelm, monkeyp
     assert item.enrichment_error == ""
     assert log == ["submit"]
     assert (item.article_audio_status, item.article_audio_error) == (Status.FAILED, "HTTP 503")
+
+
+# Summary refresh from a late transcript
+
+
+@pytest.fixture
+def late_transcript(monkeypatch):
+    """The first summary is written without the transcript; ``refresh`` scripts later calls."""
+    refresh: list[int] = []
+
+    def start(item, failures):
+        written = failing(
+            refresh,
+            SummaryGenerationError("HTTP 503"),
+            failures,
+            lambda item, timeout: GeneratedSummary("With transcript.", "Long.", ("tag",)),
+        )
+        monkeypatch.setattr(
+            services,
+            "generate_item_summaries",
+            lambda item, timeout: (
+                written(item, timeout)
+                if item.transcript
+                else GeneratedSummary("Without transcript.", "Long.", ("tag",))
+            ),
+        )
+        monkeypatch.setattr(
+            services,
+            "generate_item_transcript",
+            failing([], TranscriptionGenerationError("busy"), 1, lambda **k: "Spoken text"),
+        )
+        run_pass()
+        item.refresh_from_db()
+        assert (item.summary_status, item.short_summary) == (
+            Status.COMPLETE,
+            "Without transcript.",
+        )
+        Item.objects.filter(pk=item.pk).update(transcript_poll_at=timezone.now())
+        run_pass()
+        item.refresh_from_db()
+        assert item.transcript == "Spoken text"
+        return refresh
+
+    return start
+
+
+def test_summary_refresh_recovers_from_one_failure(late_transcript):
+    before = timezone.now()
+    item = podcast()
+    refresh = late_transcript(item, failures=1)
+    assert (item.summary_status, item.summary_error) == (Status.FAILED, "HTTP 503")
+    assert (item.short_summary, item.summary_retry_count) == ("Without transcript.", 1)
+    assert item.summary_retry_at >= before + timedelta(minutes=5)
+
+    run_pass()  # not due yet
+    assert len(refresh) == 1
+
+    run_due_passes(item)
+    assert (item.summary_status, item.short_summary) == (Status.COMPLETE, "With transcript.")
+    assert (item.summary_error, item.summary_retry_count, item.summary_retry_at) == ("", 0, None)
+    run_due_passes(item, passes=2)
+    assert len(refresh) == 2
+
+
+def test_summary_refresh_attempts_are_bounded_and_keep_the_old_text(late_transcript):
+    item = podcast()
+    refresh = late_transcript(item, failures=99)
+    waits = []
+    for _ in range(3):
+        assert item.summary_status == Status.FAILED
+        waits.append(round((item.summary_retry_at - timezone.now()).total_seconds() / 60))
+        run_due_passes(item)
+    assert waits == [5, 30, 120]
+    run_due_passes(item, passes=3)
+    assert len(refresh) == 4
+    assert (item.summary_status, item.summary_error) == (Status.COMPLETE, "HTTP 503")
+    assert (item.short_summary, item.summary_retry_at) == ("Without transcript.", None)
+    assert work_queue.claim_pending_item() is None
+
+
+def test_rows_settled_after_a_failed_refresh_stay_untouched():
+    """Refreshes that failed in older releases are not made up for."""
+    Item.objects.create(
+        original_url="https://example.com/old",
+        kind=ItemKind.PODCAST_EPISODE,
+        transcript="Spoken text",
+        transcript_generated=True,
+        short_summary="Without transcript.",
+        long_summary="Long.",
+        tags="tag",
+        short_summary_generated=True,
+        long_summary_generated=True,
+        tags_generated=True,
+        summary_error="HTTP 503",
+        enrichment_status=Status.COMPLETE,
+        summary_status=Status.COMPLETE,
+        transcript_status=Status.COMPLETE,
+        media_archive_status=Status.COMPLETE,
+        article_audio_status=Status.COMPLETE,
+    )
+    assert work_queue.claim_pending_item() is None
+
+
+def test_reprocessing_keeps_a_summary_refresh_that_waits_for_its_retry(late_transcript):
+    item = podcast()
+    refresh = late_transcript(item, failures=1)
+    work_queue.request_item_reprocess(item)
+    run_pass()
+    item.refresh_from_db()
+    assert (item.summary_status, item.short_summary) == (Status.COMPLETE, "With transcript.")
+
+    work_queue.request_item_reprocess(item)
+    run_pass()
+    assert len(refresh) == 2
+
+
+@pytest.mark.parametrize("failures,retries", [(2, 2), (99, 3)])
+def test_article_audio_waits_for_the_summary_refresh_and_is_made_once(
+    voxhelm, late_transcript, failures, retries
+):
+    log, script = voxhelm
+    script[:] = ["HTTP 503"]
+    item = capture(
+        kind=ItemKind.ARTICLE,
+        classification_rule="explicit_kind",
+        audio_url="https://example.com/ep.mp3",
+    )
+    late_transcript(item, failures)
+    assert log == ["submit"]  # with the first summary, and failed
+    for _ in range(retries):
+        assert (item.summary_status, log) == (Status.FAILED, ["submit"])
+        run_due_passes(item)
+    assert item.summary_status == Status.COMPLETE
+    run_due_passes(item, passes=3)
+    assert log == ["submit", "submit"]
+    assert item.article_audio_status == Status.COMPLETE
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+def test_summary_refresh_makes_no_new_article_audio(voxhelm, late_transcript, failures):
+    log, _script = voxhelm
+    item = capture(
+        kind=ItemKind.ARTICLE,
+        classification_rule="explicit_kind",
+        audio_url="https://example.com/ep.mp3",
+    )
+    late_transcript(item, failures)
+    path = item.article_audio_artifact_path
+    assert path
+    run_due_passes(item, passes=5)
+    assert (log, item.article_audio_artifact_path) == (["submit"], path)
+    assert (item.summary_status, item.article_audio_status) == (Status.COMPLETE, Status.COMPLETE)
 
 
 # Long links

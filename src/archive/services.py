@@ -789,10 +789,10 @@ def _mark_metadata_failure(item: Item, error_message: str, *, expected: dict) ->
 
 
 def _failed_step_values(
-    item: Item, stage: str, error_message: str, *, has_result: bool
+    item: Item, stage: str, error_message: str, *, settled: bool
 ) -> dict[str, object]:
-    """A failed summary or media archival: retried later unless an older result exists."""
-    if has_result:
+    """A failed summary or media archival: retried later unless an older result settles it."""
+    if settled:
         values = clean_step(stage, EnrichmentStatus.COMPLETE)
     else:
         retry_count = getattr(item, f"{stage}_retry_count") + 1
@@ -810,8 +810,14 @@ def _mark_summary_failure(item: Item, error_message: str, *, expected: dict) -> 
         if not _refresh_current_failure(item, "summary", expected):
             return True
         record_step_outcome(ProcessingStep.SUMMARY, succeeded=False, item_id=item.pk, using=using)
+        # Summaries written before the transcript arrived stay, but replacing them is
+        # retried like a first summary before the step settles for them.
+        retries_left = next_retry_at(item.summary_retry_count + 1) is not None
         values = _failed_step_values(
-            item, "summary", error_message, has_result=has_generated_summaries(item)
+            item,
+            "summary",
+            error_message,
+            settled=has_generated_summaries(item) and not retries_left,
         )
         item.save(using=using, update_fields=set_fields(item, values))
         return False
@@ -824,7 +830,7 @@ def _mark_media_archive_failure(item: Item, error_message: str, *, expected: dic
             return True
         record_step_outcome(media_archive_step(item), succeeded=False, item_id=item.pk, using=using)
         values = _failed_step_values(
-            item, "media_archive", error_message, has_result=item.has_archived_audio
+            item, "media_archive", error_message, settled=item.has_archived_audio
         )
         item.save(using=using, update_fields=set_fields(item, values))
         return False

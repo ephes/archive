@@ -130,9 +130,13 @@ def prepare_item_for_enrichment(item: Item) -> list[str]:
     def status(done: bool) -> object:
         return EnrichmentStatus.COMPLETE if done else EnrichmentStatus.PENDING
 
+    # Summaries still waiting to be refreshed from a transcript are not done yet.
+    summaries_done = has_generated_summaries(item) and (
+        item.summary_status == EnrichmentStatus.COMPLETE or not summary_generation_needed(item)
+    )
     values = {
         **clean_step("enrichment", status(_has_full_metadata(item))),
-        **clean_step("summary", status(has_generated_summaries(item))),
+        **clean_step("summary", status(summaries_done)),
         **clean_step("media_archive", media_archive_target_status(item)),
         **clean_step("transcript", status(item.has_transcript)),
         "transcript_retry_count": 0,

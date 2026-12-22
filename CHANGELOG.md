@@ -61,6 +61,8 @@
 - Separate choosing and loading the audio of a transcription (`transcription_sources`) and the client
   of the transcription service (`transcription_api`) from the decision what to do next. No change
   in behaviour.
+- Serve feeds (`feeds`), public audio (`public_audio`) and the JSON API (`item_api`) from modules of
+  their own instead of `views`. No change in behaviour.
 
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a

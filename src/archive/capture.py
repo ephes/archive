@@ -8,8 +8,21 @@ from django.utils import timezone
 
 from archive.capture_config import capture_dedupe_seconds
 from archive.capture_identity import capture_url_digest, normalize_capture_url
+from archive.classification import classify_item
 from archive.models import Item
-from archive.step_state import prepare_item_for_enrichment
+from archive.step_state import prepare_item_for_enrichment, set_item_classification
+
+
+def classify_and_capture_item(item: Item, *, explicit_kind: str) -> tuple[Item, bool]:
+    """Decide the kind of a new item from its addresses, then capture it."""
+    decision = classify_item(
+        original_url=item.original_url,
+        explicit_kind=explicit_kind,
+        audio_url=item.audio_url,
+        media_url=item.media_url,
+    )
+    set_item_classification(item, decision)
+    return capture_item(item)
 
 
 def capture_item(item: Item) -> tuple[Item, bool]:

@@ -46,7 +46,7 @@ from django.db.migrations.executor import MigrationExecutor
 
 django.setup()
 from archive.models import Item
-from archive.views import _public_feed_items
+from archive.feeds import _public_feed_items
 
 pre = [("archive", "0022_item_transcript_job")]
 executor = MigrationExecutor(connection)
@@ -129,7 +129,7 @@ from django.test.utils import CaptureQueriesContext
 
 django.setup()
 from archive.models import Item
-from archive.views import weekly_items_json
+from archive.feeds import weekly_items_json
 
 pre = [("archive", "0023_item_archive_public_feed_order")]
 executor = MigrationExecutor(connection)

@@ -83,7 +83,7 @@ def archived_audio(db, monkeypatch):
             archived_audio_size_bytes=size_bytes,
         )
         handle = TrackedFile(PAYLOAD)
-        monkeypatch.setattr("archive.views.open_archived_audio", lambda item: handle)
+        monkeypatch.setattr("archive.public_audio.open_archived_audio", lambda item: handle)
         return reverse("archive:item-archived-audio", kwargs={"pk": item.pk}), handle
 
     return create
@@ -466,8 +466,8 @@ def test_transient_range_failure_is_not_cached_and_retry_recovers(client, monkey
         handles.append(handle)
         return handle
 
-    monkeypatch.setattr("archive.views.open_archived_audio", open_audio)
-    monkeypatch.setattr("archive.views.store_generated_article_audio", lambda **kw: None)
+    monkeypatch.setattr("archive.public_audio.open_archived_audio", open_audio)
+    monkeypatch.setattr("archive.public_audio.store_generated_article_audio", lambda **kw: None)
     monkeypatch.setattr(storages["archive_media"], "open", open_audio)
     url = reverse(f"archive:{route}", args=[item.pk])
     failed = client.get(url, headers={"Range": "bytes=2-4"})

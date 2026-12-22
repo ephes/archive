@@ -19,7 +19,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import connection
 from django.test import RequestFactory
-from archive import views
+from archive import feeds
 from archive.models import Item
 
 feed, barrier = FEED, BARRIER
@@ -37,15 +37,15 @@ rows = Item.objects.bulk_create([
          article_audio_artifact_path="synthetic/generated.mp3")
     for n in range(51)
 ])
-view = views.rss_feed if feed == "rss" else views.podcast_feed
+view = feeds.rss_feed if feed == "rss" else feeds.podcast_feed
 request = RequestFactory().get(f"/feeds/{feed if feed == 'podcast' else 'rss'}.xml")
 counts = []
-original_feed = views._render_feed
+original_feed = feeds._render_feed
 def observe_feed(*args, **kwargs):
     response = original_feed(*args, **kwargs)
     counts.append(kwargs["page_obj"].paginator.count)
     return response
-with patch.object(views, "_render_feed", observe_feed):
+with patch.object(feeds, "_render_feed", observe_feed):
     before = view(request)
 assert counts == [51]
 assert b'rel="next"' in before.content
@@ -76,7 +76,7 @@ def mutate():
                        "WHERE id=last_insert_rowid()")
     assert not writer.in_transaction
 
-original_render = views.render
+original_render = feeds.render
 rendered_in_snapshot = []
 def render(*args, **kwargs):
     rendered_in_snapshot.append(connection.connection.in_transaction)
@@ -91,7 +91,7 @@ def interleave(execute, sql, params, many, context):
             mutate()
     return execute(sql, params, many, context)
 
-with patch.object(views, "_render_feed", observe_feed), patch.object(views, "render", render), \
+with patch.object(feeds, "_render_feed", observe_feed), patch.object(feeds, "render", render), \
         connection.execute_wrapper(interleave):
     observed = view(request)
 assert changed, "writer barrier never ran"
@@ -100,7 +100,7 @@ assert observed.content == before.content, "feed mixed committed database genera
 assert counts == [51, 51], counts
 assert rendered_in_snapshot == [True], rendered_in_snapshot
 assert connection.get_autocommit() and not connection.connection.in_transaction
-with patch.object(views, "_render_feed", observe_feed):
+with patch.object(feeds, "_render_feed", observe_feed):
     after = view(request)
 assert counts[-1] == 49, counts
 assert after.content != before.content
@@ -118,7 +118,7 @@ for failure in ("query", "render"):
             with connection.execute_wrapper(broken_query):
                 view(request)
         else:
-            with patch.object(views, "render", side_effect=RuntimeError("synthetic render")):
+            with patch.object(feeds, "render", side_effect=RuntimeError("synthetic render")):
                 view(request)
     except RuntimeError:
         pass

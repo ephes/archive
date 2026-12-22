@@ -120,7 +120,7 @@ def test_rss_feed_includes_only_eligible_public_items_and_uses_detail_urls(clien
 
 @pytest.mark.django_db
 def test_rss_feed_excludes_whitespace_only_titles(client, monkeypatch) -> None:
-    monkeypatch.setattr("archive.views.FEED_PAGE_SIZE", 1)
+    monkeypatch.setattr("archive.feeds.FEED_PAGE_SIZE", 1)
     Item.objects.create(
         original_url="https://example.com/titled",
         title="Titled item",

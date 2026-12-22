@@ -112,7 +112,7 @@ def test_podcast_pages_preserve_policy_and_bound_materialization(
 
     monkeypatch.setattr(Item, "from_db", classmethod(from_db))
     monkeypatch.setattr(QuerySet, "iterator", iterator)
-    monkeypatch.setattr("archive.views.podcast_feed_decision_for_item", observe_decision)
+    monkeypatch.setattr("archive.feeds.podcast_feed_decision_for_item", observe_decision)
     url = (
         reverse("archive:podcast-feed")
         if page == 1

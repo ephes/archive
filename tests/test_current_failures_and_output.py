@@ -6,7 +6,7 @@ import pytest
 from django.utils import timezone
 from test_attempt_ownership import idle_item
 
-from archive import services, views, work_queue
+from archive import item_api, services, work_queue
 from archive.article_audio import ArticleAudioJobUpdate
 from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind, ProcessingEvent
@@ -256,7 +256,7 @@ def test_decoder_recursion_uses_invalid_json_contract_and_auth_first(client, mon
             raise RecursionError("private body diagnostic")
         return real_loads(value, *args, **kwargs)
 
-    monkeypatch.setattr(views.json, "loads", decode)
+    monkeypatch.setattr(item_api.json, "loads", decode)
     request = getattr(client, method)
     assert (
         request(url, data=b"synthetic recursion", content_type="application/json").status_code

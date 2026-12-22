@@ -13,7 +13,7 @@ import pytest
 from django.core.cache import cache
 from django.urls import reverse
 
-from archive import views
+from archive import public_audio
 from archive.article_audio import ArticleAudioGenerationError
 from archive.models import EnrichmentStatus, Item, ItemKind
 
@@ -121,8 +121,8 @@ def test_failed_public_copy_preserves_response_when_warning_fails(
         warnings.append(args)
         raise RuntimeError("Synthetic warning failure")
 
-    monkeypatch.setattr(views, "store_generated_article_audio", fail_copy)
-    monkeypatch.setattr(views.logger, "warning", fail_warning)
+    monkeypatch.setattr(public_audio, "store_generated_article_audio", fail_copy)
+    monkeypatch.setattr(public_audio.logger, "warning", fail_warning)
 
     response = client.get(audio_url(article))
 
@@ -140,13 +140,15 @@ def test_concurrent_request_during_a_copy_does_not_start_another(client, upstrea
     article = make_article()
     upstream["fail"] = False
     nested = []
-    original = views.store_generated_article_audio
+    original = public_audio.store_generated_article_audio
 
     def store_while_another_request_arrives(*, item):
         nested.append(client.get(audio_url(article)))
         original(item=item)
 
-    monkeypatch.setattr(views, "store_generated_article_audio", store_while_another_request_arrives)
+    monkeypatch.setattr(
+        public_audio, "store_generated_article_audio", store_while_another_request_arrives
+    )
     response = client.get(audio_url(article))
     assert response.status_code == 200
     assert body(response) == PAYLOAD

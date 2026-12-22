@@ -44,13 +44,13 @@ def test_metadata_publication_preserves_edits_during_fetch(monkeypatch, operator
 
 @pytest.mark.django_db(transaction=True)
 def test_classifier_lookup_and_publication_share_write_transaction(client, monkeypatch, settings):
-    from archive import views
+    from archive import item_api
 
     settings.ARCHIVE_API_TOKEN = "synthetic-token"
     item = Item.objects.create(
         original_url="https://example.test/item", archived_audio_path="synthetic/audio.mp3"
     )
-    original_lookup = views.get_object_or_404
+    original_lookup = item_api.get_object_or_404
     original_save = Item.save
     seen = []
 
@@ -68,7 +68,7 @@ def test_classifier_lookup_and_publication_share_write_transaction(client, monke
             assert connection.in_atomic_block
         return original_save(current, *args, **kwargs)
 
-    monkeypatch.setattr(views, "get_object_or_404", lookup)
+    monkeypatch.setattr(item_api, "get_object_or_404", lookup)
     monkeypatch.setattr(Item, "save", save)
     response = client.patch(
         f"/api/items/{item.pk}/",

@@ -34,8 +34,8 @@ HEADERS = {"Authorization": "Bearer test-api-token"}
 def no_capture(monkeypatch):
     classify = Mock(side_effect=AssertionError("must validate before classification"))
     capture = Mock(side_effect=AssertionError("must validate before capture"))
-    monkeypatch.setattr("archive.views.classify_item", classify)
-    monkeypatch.setattr("archive.views.capture_item", capture)
+    monkeypatch.setattr("archive.capture.classify_item", classify)
+    monkeypatch.setattr("archive.capture.capture_item", capture)
     return classify, capture
 
 
@@ -229,7 +229,7 @@ def test_capture_rejects_oversized_body_before_decoding(
     read = Mock(wraps=request.read)
     monkeypatch.setattr(request, "read", read)
     parse = Mock(side_effect=AssertionError("must bound the body before JSON decoding"))
-    monkeypatch.setattr("archive.views.json.loads", parse)
+    monkeypatch.setattr("archive.item_api.json.loads", parse)
 
     route = resolve(path)
     response = route.func(request, **route.kwargs)

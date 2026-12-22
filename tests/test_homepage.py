@@ -457,7 +457,7 @@ def test_item_archived_audio_proxy_returns_archived_audio(client, monkeypatch) -
         archived_audio_size_bytes=9,
     )
     monkeypatch.setattr(
-        "archive.views.open_archived_audio",
+        "archive.public_audio.open_archived_audio",
         lambda item: io.BytesIO(b"ID3-audio"),
     )
 

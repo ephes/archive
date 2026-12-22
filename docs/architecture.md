@@ -5,8 +5,9 @@ Behaviour, configuration and operations are described in the [README](../README.
 
 ## An item's way through the archive
 
-1. **Capture**: `views` (form and API) build an item, `classification` decides its kind,
-   `capture` stores it unless the same link was just shared.
+1. **Capture**: the form (`views`) and the JSON API (`item_api`) check their input and build an
+   item; `capture` lets `classification` decide its kind and stores it unless the same link was
+   just shared.
 2. **Queue** (`work_queue`): the item table is the queue. The module finds eligible items,
    claims them for the worker, returns abandoned claims and re-queues items for the admin
    action. Each step's eligibility exists as SQL (to find rows) and in Python (to decide
@@ -34,7 +35,9 @@ Behaviour, configuration and operations are described in the [README](../README.
    - `upstream_http` (requests with a key, kept on the configured origin), `api_responses`
      (reading, JSON, safe error texts) and `upstream_jobs` (checked job values) are shared by the
      clients of transcription, summary and article audio.
-6. **Reading**: `views` and `weeks` serve the pages, feeds, week JSON and audio.
+6. **Reading**: `views` serves the pages and the search, `feeds` both RSS feeds and the week JSON,
+   `public_audio` the audio of public items. `weeks` holds the ISO weeks that `views` and `feeds`
+   share.
 
 `media_storage` owns the reservations and the only deletion path of stored media,
 `processing_health` the outcome counters of the steps.
@@ -49,7 +52,7 @@ Every step is complete on its own; the most valuable one comes first.
 | 1. Step state and queue | `services` (2100 lines, the most frequently changed module) mixed queue, step execution, status rules and calendar weeks. The rule "what does a finished or restarted step look like" existed about fifteen times with hand-kept field lists; every new retry or job field had to be added to all of them. | `step_state`, `work_queue` and `weeks`; `services` only runs steps | done |
 | 2. Media files and downloads | `media_archival` is a library for three other modules, which import its private names. Two modules start the same download child process with separate copies of its protocol. | `remote_fetch`, `media_files`, `media_types` and `media_urls`; `media_archival` archives, and holds the ffmpeg conversions, also the one for transcription | done |
 | 3. Transcription | `transcriptions` (1200 lines) mixed choosing and loading a source, the client of the service and the course of a transcription. Most functions took a timeout and an optional deadline that said the same thing in two ways; only tests used the variant without a deadline. | `transcription_sources` and `transcription_api`; `transcriptions` decides; one deadline everywhere | done |
-| 4. Reading and API | `views` holds pages, feeds, search, public audio and the JSON API. | One module each | planned |
+| 4. Reading and API | `views` (1000 lines) held pages, search, feeds, public audio and the JSON API, which share almost nothing. Form and API repeated how a new item is classified and stored. | `views` for the pages and the search, `feeds`, `public_audio` and `item_api`; `capture` classifies and stores | done |
 
 Not planned:
 

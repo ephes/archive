@@ -159,7 +159,7 @@ def test_archived_audio_rechecks_publication_after_storage_open(
         Item.objects.filter(pk=opened_item.pk).update(**change)
         return handle
 
-    monkeypatch.setattr("archive.views.open_archived_audio", open_then_change_publication)
+    monkeypatch.setattr("archive.public_audio.open_archived_audio", open_then_change_publication)
     response = getattr(client, method)(url, headers={"If-None-Match": etag})
     try:
         assert response.status_code == 404

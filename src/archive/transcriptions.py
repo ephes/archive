@@ -66,7 +66,8 @@ CONTENT_TYPE_SUFFIXES = {
 
 
 class TranscriptionGenerationError(RuntimeError):
-    pass
+    # False when the attempt ended before anything was sent to the transcription API.
+    api_called = True
 
 
 class TranscriptionJobFailed(TranscriptionGenerationError):
@@ -178,6 +179,9 @@ def generate_item_transcript(
             media = _load_transcription_media(
                 item=item, source=source, timeout=_remaining(deadline), deadline=deadline
             )
+        except TranscriptionGenerationError as exc:
+            exc.api_called = False
+            raise
         except _ArchivedAudioRequiresBatchUpload:
             deadline = max(deadline, started + staging_allowance_seconds(source.size_bytes))
             raw_transcript = _request_staged_archived_audio_transcription(

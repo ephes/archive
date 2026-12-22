@@ -77,6 +77,8 @@ class ItemAdmin(admin.ModelAdmin):
         "transcript_error",
         "media_archive_error",
         "article_audio_error",
+        "enrichment_retry_count",
+        "enrichment_retry_at",
         "summary_retry_count",
         "summary_retry_at",
         "media_archive_retry_count",
@@ -84,6 +86,9 @@ class ItemAdmin(admin.ModelAdmin):
         "transcript_job_id",
         "transcript_job_submitted_at",
         "transcript_poll_at",
+        "transcript_retry_count",
+        "article_audio_poll_at",
+        "article_audio_retry_count",
     )
 
     def save_model(self, request, obj, form, change) -> None:

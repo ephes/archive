@@ -348,14 +348,15 @@ def test_article_audio_release_requeues_held_audio() -> None:
     assert f"item {article.pk}: article_audio failed -> pending" in out
 
 
-def test_article_audio_skips_items_with_an_earlier_synthesis_job() -> None:
+def test_article_audio_forgets_an_earlier_synthesis_job() -> None:
     article = failed_summary_article(article_audio_status=FAILED, article_audio_job_id="job-1")
 
     out = run("--ids", str(article.pk), "--only", "article_audio")
 
-    assert "skipped, article audio has an earlier synthesis job" in out
+    assert "article_audio failed -> pending" in out
     article.refresh_from_db()
-    assert article.article_audio_status == FAILED
+    assert article.article_audio_status == PENDING
+    assert article.article_audio_job_id == ""
 
 
 def test_article_audio_skips_non_articles() -> None:

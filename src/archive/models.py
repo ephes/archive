@@ -32,6 +32,11 @@ class EnrichmentStatus(models.TextChoices):
     FAILED = "failed", "Failed"
 
 
+# Shared links often carry long tracking parameters. This is also the longest URL
+# Django's URLValidator accepts.
+MAX_URL_LENGTH = 2048
+
+
 def article_audio_storage():
     return storages["archive_media"]
 
@@ -152,7 +157,7 @@ class Item(models.Model):
         default=EnrichmentStatus.COMPLETE,
     )
     is_public = models.BooleanField(default=True)
-    original_url = models.URLField()
+    original_url = models.URLField(max_length=MAX_URL_LENGTH)
     capture_url_digest = models.CharField(max_length=64, default="", db_default="", editable=False)
     title = models.CharField(max_length=500, blank=True)
     shared_at = models.DateTimeField(default=timezone.now, db_index=True)
@@ -162,8 +167,8 @@ class Item(models.Model):
     transcript = models.TextField(blank=True)
     notes = models.TextField(blank=True)
     tags = models.TextField(blank=True)
-    audio_url = models.URLField(blank=True)
-    media_url = models.URLField(blank=True)
+    audio_url = models.URLField(max_length=MAX_URL_LENGTH, blank=True)
+    media_url = models.URLField(max_length=MAX_URL_LENGTH, blank=True)
     source = models.CharField(max_length=255, blank=True)
     author = models.CharField(max_length=255, blank=True)
     original_published_at = models.DateTimeField(blank=True, null=True)
@@ -173,6 +178,11 @@ class Item(models.Model):
     media_archive_error = models.TextField(blank=True)
     article_audio_error = models.TextField(blank=True)
     processing_started_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    # db_default keeps inserts of an older release working after the migration.
+    # A due retry time restarts metadata extraction whatever the status says; rows
+    # without one (all rows from before these fields) are never retried.
+    enrichment_retry_count = models.PositiveSmallIntegerField(default=0, db_default=0)
+    enrichment_retry_at = models.DateTimeField(blank=True, null=True)
     summary_retry_count = models.PositiveSmallIntegerField(default=0)
     summary_retry_at = models.DateTimeField(blank=True, null=True)
     media_archive_retry_count = models.PositiveSmallIntegerField(default=0)
@@ -199,14 +209,20 @@ class Item(models.Model):
     )
     article_audio_size_bytes = models.PositiveBigIntegerField(blank=True, null=True)
     article_audio_content_type = models.CharField(max_length=100, blank=True, null=True)
+    # When to poll the job, or to submit again after a failed submission.
     article_audio_poll_at = models.DateTimeField(blank=True, null=True)
+    article_audio_retry_count = models.PositiveSmallIntegerField(default=0, db_default=0)
     # A Voxhelm batch transcription job in flight: the worker polls it later instead
     # of waiting, and never uploads the audio again while the job id is stored.
     transcript_job_id = models.CharField(max_length=64, blank=True, default="", db_default="")
     # The job's task_ref, which fingerprints the transcription source it was made for.
     transcript_job_ref = models.CharField(max_length=128, blank=True, default="", db_default="")
     transcript_job_submitted_at = models.DateTimeField(blank=True, null=True)
+    # When to poll the job, or to transcribe again after a failed attempt.
     transcript_poll_at = models.DateTimeField(blank=True, null=True)
+    # Failed attempts. With a transcription service that may charge, an attempt that
+    # never reached the service is not counted.
+    transcript_retry_count = models.PositiveSmallIntegerField(default=0, db_default=0)
 
     class Meta:
         ordering = ("-shared_at", "-id")

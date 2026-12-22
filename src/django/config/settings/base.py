@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from botocore.config import Config
 from django.utils.csp import CSP
 
 from archive.capture_config import capture_dedupe_seconds
@@ -178,6 +179,13 @@ ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND = transcription_min_bytes_per_sec
     os.getenv("ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND", str(16 * 1024)),
     name="ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND",
 )
+# Hosts whose transcription and speech services cost nothing per request. Only these
+# get automatic retries; any other host may charge, so a failed attempt stays failed.
+ARCHIVE_FREE_API_HOSTS = [
+    host.strip().lower()
+    for host in os.getenv("ARCHIVE_FREE_API_HOSTS", "localhost,127.0.0.1,::1,.ts.net").split(",")
+    if host.strip()
+]
 ARCHIVE_ARTICLE_AUDIO_API_KEY = os.getenv(
     "ARCHIVE_ARTICLE_AUDIO_API_KEY",
     ARCHIVE_TRANSCRIPTION_API_KEY,
@@ -269,6 +277,22 @@ elif ARCHIVE_MEDIA_STORAGE_BACKEND == "storages.backends.s3.S3Storage":
             "addressing_style": ARCHIVE_MEDIA_STORAGE_ADDRESSING_STYLE,
         }
     )
+    # The same bucket for requests made while the database write lock is held: they
+    # must fail within the five-second busy timeout of the writers waiting behind them
+    # (one attempt; the endpoint may resolve to an IPv4 and an IPv6 address).
+    STORAGES["archive_media_locked"] = {
+        "BACKEND": ARCHIVE_MEDIA_STORAGE_BACKEND,
+        "OPTIONS": {
+            **archive_media_options,
+            # S3Storage ignores its addressing_style option next to a client_config.
+            "client_config": Config(
+                s3={"addressing_style": ARCHIVE_MEDIA_STORAGE_ADDRESSING_STYLE},
+                connect_timeout=1,
+                read_timeout=3,
+                retries={"total_max_attempts": 1},
+            ),
+        },
+    }
 STORAGES["archive_media"] = archive_media_storage
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 

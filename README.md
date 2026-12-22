@@ -281,7 +281,9 @@ To share URLs from the iOS share sheet into the archive, create an Apple Shortcu
 
 **Action 2 — Show Notification** (optional, for feedback)
 
-- Add "Show Notification" with text like `Archived!`
+- Add "Show Notification" and insert the **Contents of URL** variable as its text. A saved link shows
+  its `id` and `detail_url`, a refused one shows `error`. A fixed text like `Archived!` would also
+  appear when the archive refused the link.
 
 ### iOS Pitfalls
 
@@ -316,7 +318,7 @@ As of 2026-03-10, we have not found an Apple-documented entitlement, system sett
 - Script:
   ```bash
   url=$(echo "URLS_VARIABLE" | head -1)
-  curl -s -X POST https://archive.home.xn--wersdrfer-47a.de/api/items/ \
+  curl -sS --fail-with-body -X POST https://archive.home.xn--wersdrfer-47a.de/api/items/ \
        -H "Authorization: Bearer YOUR_API_TOKEN" \
        -H "Content-Type: application/json" \
        -d "{\"url\": \"$url\"}"
@@ -326,6 +328,9 @@ As of 2026-03-10, we have not found an Apple-documented entitlement, system sett
 - The `head -1` is a workaround for Shortcuts sometimes coercing the shared input into a newline-separated list and repeating the same URL.
 - Input: **Input**
 - Pass Input: **to stdin**
+
+- `--fail-with-body` makes the action fail when the archive refuses the link, so the shortcut stops
+  there instead of reporting success.
 
 **Action 3 — Show Alert** (optional, for feedback)
 
@@ -357,7 +362,7 @@ Reference docs:
 
 Capture fields must be JSON strings of Unicode scalar values; omitted or `null` fields are treated as empty,
 with `url` still required. Values are trimmed after validating the model length limits:
-`url`, `audio_url`, and `media_url` allow 200 characters; `title` allows 500;
+`url`, `audio_url`, and `media_url` allow 2048 characters; `title` allows 500;
 `source` and `author` allow 255; `kind` allows 32. `notes` has no model length limit.
 Wrong types, lone surrogates, or overlong values return `400` with `{"error":"Invalid <field>"}`
 before classification or capture. Unknown fields are ignored.
@@ -422,6 +427,13 @@ Rollback removes the digest/index and preserves items and search data; use the o
 application with the older schema. A populated file-backed upgrade/rollback/upgrade
 rehearsal (including FTS and a second database) runs in
 `uv run pytest tests/test_historical_migrations.py -k capture_digest`.
+
+Migration `0026_long_urls_and_step_retries` widens the three URL columns to 2048 characters and
+adds the retry fields of the metadata, transcript and article-audio steps. It rebuilds the
+item table and restores its search triggers in one transaction (0.3 seconds for a synthetic
+23 MB database), so take the usual database backup first; writers wait for the lock meanwhile.
+The new columns have database defaults: an older release keeps working on the migrated
+database, so going back needs no reverse migration.
 
 Model saves (including URL-only partial saves), queryset literal-URL updates, bulk
 creation and bulk URL updates maintain the digest. Unrelated partial/empty saves
@@ -588,6 +600,11 @@ Important values:
   artifact (accepted when the check is disabled); other non-string values are rejected. Missing evidence fails with a retryable transcription error and preserves
   existing stored content. Older services without segment artifacts require an explicit
   nonpositive threshold opt-out; coverage checking cannot verify their output.
+- `ARCHIVE_FREE_API_HOSTS` defaults to `localhost,127.0.0.1,::1,.ts.net`: comma-separated hosts (a
+  leading dot includes subdomains) whose transcription and article-audio APIs cost nothing per
+  request. Only these get automatic retries (see "Automatic retries"). Setting it replaces the
+  default: add your own Voxhelm host, or leave out a host that forwards to a paid provider. An
+  empty value turns these retries off.
 - `ARCHIVE_ARTICLE_AUDIO_API_KEY` defaults to `ARCHIVE_TRANSCRIPTION_API_KEY`
 - `ARCHIVE_ARTICLE_AUDIO_API_BASE` defaults to `ARCHIVE_TRANSCRIPTION_API_BASE`
 - `ARCHIVE_ARTICLE_AUDIO_MODEL` defaults to `tts-1`
@@ -687,8 +704,14 @@ check which retries are due after SQLite grants the writer lock. After selecting
 and locking the item, they record a fresh processing timestamp shared by all claimed
 stages, so time spent waiting for the item does not age the new attempt. Management commands
 do not wrap processing loops in transactions. Media cleanup deliberately holds a transaction
-across each storage deletion to preserve its reference/reservation safety check: slow storage
-can hold up other writers and exhaust their busy timeout. Database migrations and bulk admin
+across each storage deletion to preserve its reference/reservation safety check. On S3 these
+requests use the separate `archive_media_locked` storage alias: the same bucket with one attempt,
+a 1-second connect and a 3-second read timeout. A single deletion against storage that hangs
+normally ends before writers waiting for the lock give up. The timeouts apply per network operation,
+not to the whole transaction, and `reconcile_archive_media_reservations --apply` makes several
+requests in one. An object whose deletion failed this way stays protected or
+orphaned for the recovery commands described under media cleanup. Uploads and downloads run outside
+the lock and keep the usual timeouts. Database migrations and bulk admin
 deletions can also hold the writer lock longer; schedule long maintenance accordingly. Keep
 future explicit transactions short, since even read-only atomic blocks acquire the writer lock.
 
@@ -858,8 +881,7 @@ storing the partial text. Requeue it with `reprocess_items --only transcript`. W
 supplies a measured `result.metadata.media_duration_seconds`, Archive checks the trailing gap
 from the last covered time to that duration. The field must be a finite nonnegative number.
 For older results without it, Archive checks from time zero through the last covered time.
-Failed summary jobs retry automatically with bounded backoff
-(5 minutes, 30 minutes, 2 hours) before remaining in a failed state for operator review. Article items can
+Article items can
 also submit a Voxhelm batch `synthesize` job once a summary exists; Archive prefers extracted article body
 text as the TTS input when it can fetch it and falls back to stored summary/notes text otherwise. That fetch
 currently reuses the summary-source extractor, so it still inherits the 1 MiB raw source download cap and
@@ -887,9 +909,33 @@ YouTube pages as audio-first local enclosures instead of downloading a full loca
 other non-direct video pages are still unsupported. Nested FFmpeg calls with a timeout
 reject diagnostics when the final drain and process wait reach or exceed their deadline.
 Oversized archived uploaded video transcription is still deferred because Voxhelm's staged batch
-input currently supports audio only. Failed media archival jobs retry with the same bounded backoff
-pattern as summary generation (5 minutes, 30 minutes, 2 hours) before remaining failed for operator
-review.
+input currently supports audio only.
+
+### Automatic retries
+
+A failed step is tried again after 5 minutes, 30 minutes and 2 hours, then it stays failed for
+operator review:
+
+- Metadata extraction, media archival and summaries always retry. An item shared with a title
+  shows its metadata step as `complete` (with the error) in the meantime, but the page is still
+  read again, for example to find its audio link.
+- Transcripts, and submissions of article audio, retry only if the API's host is listed in
+  `ARCHIVE_FREE_API_HOSTS`. Any other service may charge for each request, so it gets one attempt and the
+  step stays `failed` with its error. While a retry is scheduled the step is `pending`, shows the error, and
+  `transcript_poll_at` or `article_audio_poll_at` holds the due time.
+- Asking for the state of a submitted article-audio job is free and always retries; the job
+  keeps running meanwhile. (A transcription job is polled until its maximum age, see above.)
+- If the API's host is no longer listed as free when a retry comes due, the step fails instead.
+- A job that Voxhelm itself reports as failed is not submitted again automatically.
+
+When media is archived only on a later attempt, the transcript step is queued again if the item has
+no transcript yet: YouTube pages and audio over 25 MiB can only be transcribed from the archived
+file. A transcript that already failed at a service that may charge is left alone. Items that failed
+before these retries existed are not picked up: use `reprocess_items`, or for failed metadata the
+admin action `Reprocess selected items`.
+
+### Stale processing
+
 The worker also persists when an item first entered `processing` and now re-queues stale `processing`
 states during normal loop iterations instead of only recovering them on worker startup. The same stale
 window is enforced against the currently running item, so a transcript or summary path that stops making
@@ -959,16 +1005,15 @@ just manage reprocess_items --ids 111 --only summary --regenerate --dry-run
   step is `failed` are re-queued; every other item is reported as skipped with its current
   state. `transcript` also skips items without a transcribable media source.
   `media_archive` also skips items that have archived audio or no archivable source, and
-  `article_audio` skips non-articles, items that already have generated audio, and items
-  with an earlier synthesis job id (releasing those would only re-poll the old job). Items
+  `article_audio` skips non-articles and items that already have generated audio. Items
   the worker is processing right now (any step `processing`) are skipped; run again later.
 - `summary` and `media_archive` keep the step `failed` (the error stays visible until the
   worker clears it on claim), reset its retry counter to 0, and set its retry time: the same
   state the worker uses for its own scheduled retries, so the full 5 min / 30 min / 2 h backoff
   applies again if the retry fails. `article_audio` and `transcript` set the step back to
   `pending`.
-- `transcript` also forgets any earlier Voxhelm batch job of the item, so the worker uploads the
-  audio and submits a new job instead of polling the old one.
+- `transcript` and `article_audio` also forget any earlier Voxhelm job of the item, so the worker
+  submits a new job instead of polling the old one, and start with the full number of retries.
 - `--regenerate` (with `--only transcript`) also re-queues complete transcripts the archive
   generated itself, for example one that is missing parts of the audio. It clears the stored
   transcript, so the item shows none until the worker has transcribed it again (and none if
@@ -1150,7 +1195,9 @@ Current first-slice behavior:
   `og:audio:url` supplies explicit audio evidence even without a filename suffix, unless it points
   back at the page itself, has an `.html`/`.htm` path, or `og:audio:type` is not audio or is the
   Facebook bridge type (`audio/vnd.facebook.bridge`, used by WDR/ARD pages). Generic media hints
-  still need an audio suffix for this fallback. Downloads still validate the media response.
+  still need an audio suffix for this fallback. Downloads still validate the media response: a
+  text, HTML, XML or JSON response (such as a login or error page sent with status 200) is refused
+  even under an `.mp3` address, while a missing or malformed `Content-Type` is accepted.
 - generic page-media extraction now also parses HTML `<audio>` / `<source>` and `<video>` / `<source>`
   (a `<source>` belongs to the innermost open `<audio>`/`<video>`; a close tag ends the innermost open
   element of its own tag, even out of order, and an unmatched close tag is ignored in constant time)
@@ -1275,7 +1322,8 @@ Regression tests in `tests/test_admin_mutations.py` use synthetic content and in
 connections to temporary SQLite files in both rollback-journal and WAL modes:
 `uv run pytest tests/test_admin_mutations.py`.
 
-To regenerate article audio, first clear the stored article-audio state, including the artifact
+Reprocessing an article whose audio failed submits a new synthesis job. To regenerate article audio
+that is complete, first clear the stored article-audio state, including the artifact
 and job reference, then reprocess the item. Reprocessing clears stale archived source media when the current
 classification/media-resolution policy no longer supports that stored enclosure, so a previously misclassified
 embedded-video page can move back onto the article-audio path without manual database edits. Because this

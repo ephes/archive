@@ -1,0 +1,657 @@
+"""One transient failure must not end metadata, transcript or article audio for good."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+from urllib.request import Request
+
+import pytest
+from django.core.management import call_command
+from django.utils import timezone
+from test_complete_media_responses import synthetic_public_response  # noqa: F401
+
+from archive import article_audio, media_archival, services
+from archive.article_audio import ArticleAudioGenerationError, ArticleAudioJobUpdate
+from archive.capture import capture_item
+from archive.media_archival import ArchivedAudio, MediaArchivalError, archive_item_audio
+from archive.metadata import ExtractedMetadata, MetadataExtractionError
+from archive.models import EnrichmentStatus as Status
+from archive.models import Item, ItemKind
+from archive.summaries import GeneratedSummary
+from archive.transcriptions import (
+    TranscriptionGenerationError,
+    TranscriptionJobFailed,
+    generate_item_transcript,
+)
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+FREE = "http://voxhelm.example.ts.net:8787/v1"
+PAID = "https://api.openai.com/v1"
+
+
+@pytest.fixture(autouse=True)
+def pipeline(monkeypatch, settings):
+    """Every stage succeeds unless a test replaces it; Voxhelm is free by default."""
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = FREE
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = FREE
+    settings.ARCHIVE_ARTICLE_AUDIO_API_KEY = "key"
+    monkeypatch.setattr(
+        services, "extract_metadata_from_url", lambda url, timeout: ExtractedMetadata(title="T")
+    )
+    monkeypatch.setattr(
+        services,
+        "generate_item_summaries",
+        lambda item, timeout: GeneratedSummary("Short.", "Long.", ("tag",)),
+    )
+    monkeypatch.setattr(services, "archive_item_audio", archived)
+    monkeypatch.setattr(services, "store_generated_article_audio", lambda item, timeout: None)
+    monkeypatch.setattr(article_audio, "_best_effort_article_audio_source_text", lambda **k: "Text")
+
+
+def archived(item, timeout):
+    return ArchivedAudio(f"items/{item.pk}/audio/source.mp3", "audio/mpeg", 1000)
+
+
+def failing(calls, error, failures, result):
+    """A stage that raises ``error`` for the first ``failures`` calls."""
+
+    def stage(*args, **kwargs):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise error
+        return result(*args, **kwargs)
+
+    return stage
+
+
+def run_pass():
+    services.enrich_pending_items(limit=10)
+
+
+def run_due_passes(item, passes=1):
+    """Let every scheduled retry come due, then run the worker."""
+    for _ in range(passes):
+        due = timezone.now() - timedelta(seconds=1)
+        for field in (
+            "enrichment_retry_at",
+            "summary_retry_at",
+            "media_archive_retry_at",
+            "transcript_poll_at",
+            "article_audio_poll_at",
+        ):
+            Item.objects.filter(**{f"{field}__isnull": False}).update(**{field: due})
+        run_pass()
+    item.refresh_from_db()
+
+
+def capture(**fields):
+    fields.setdefault("original_url", "https://example.com/page")
+    return capture_item(Item(**fields))[0]
+
+
+def podcast():
+    return capture(audio_url="https://example.com/ep.mp3", kind=ItemKind.PODCAST_EPISODE)
+
+
+def article():
+    return capture(kind=ItemKind.ARTICLE, classification_rule="explicit_kind")
+
+
+# Transcript after a late archive
+
+
+@pytest.mark.parametrize("base", [FREE, PAID])
+def test_media_archived_on_a_retry_is_transcribed(monkeypatch, settings, base):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = base
+    monkeypatch.setattr(
+        services,
+        "archive_item_audio",
+        failing([], MediaArchivalError("Video page download failed"), 1, archived),
+    )
+    transcribed = []
+    monkeypatch.setattr(
+        services,
+        "generate_item_transcript",
+        lambda item, timeout: transcribed.append(item.archived_audio_path) or "Spoken text",
+    )
+    item = capture(original_url="https://www.youtube.com/watch?v=demo123", kind=ItemKind.VIDEO)
+
+    run_pass()
+    item.refresh_from_db()
+    assert (item.media_archive_status, item.transcript) == (Status.FAILED, "")
+
+    run_due_passes(item)
+    assert transcribed == [item.archived_audio_path]
+    assert (item.transcript_status, item.transcript) == (Status.COMPLETE, "Spoken text")
+
+
+@pytest.mark.parametrize("base", [FREE, PAID])
+def test_large_audio_that_only_the_archive_can_supply_is_transcribed(monkeypatch, settings, base):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = base
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 1, archived)
+    )
+
+    def transcribe(item, timeout):
+        if not item.has_archived_audio:
+            error = TranscriptionGenerationError("Media source exceeded 25 MiB")
+            error.api_called = False
+            raise error
+        return "Spoken text"
+
+    monkeypatch.setattr(services, "generate_item_transcript", transcribe)
+    item = podcast()
+    run_pass()
+    run_due_passes(item)
+    assert (item.transcript_status, item.transcript) == (Status.COMPLETE, "Spoken text")
+
+
+def test_late_archive_makes_no_second_attempt_at_a_paid_service(monkeypatch, settings):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = PAID
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 1, archived)
+    )
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "generate_item_transcript",
+        failing(calls, TranscriptionGenerationError("HTTP 503"), 9, None),
+    )
+    item = podcast()
+    run_pass()
+    run_due_passes(item, passes=3)
+    assert item.has_archived_audio
+    assert len(calls) == 1
+    assert (item.transcript_status, item.transcript_error) == (Status.FAILED, "HTTP 503")
+
+
+def test_late_archive_keeps_a_transcript_entered_by_hand(monkeypatch):
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 1, archived)
+    )
+    monkeypatch.setattr(
+        services, "generate_item_transcript", failing([], AssertionError(), 9, None)
+    )
+    item = podcast()
+    Item.objects.filter(pk=item.pk).update(transcript="By hand", transcript_status=Status.COMPLETE)
+    run_pass()
+    run_due_passes(item)
+    assert item.has_archived_audio
+    assert (item.transcript_status, item.transcript) == (Status.COMPLETE, "By hand")
+
+
+# Transcript retries
+
+
+def test_transcript_recovers_from_one_failure(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "generate_item_transcript",
+        failing(calls, TranscriptionGenerationError("HTTP 503"), 1, lambda **k: "Spoken text"),
+    )
+    item = podcast()
+    before = timezone.now()
+    run_pass()
+    item.refresh_from_db()
+    assert (item.transcript_status, item.transcript_error) == (Status.PENDING, "HTTP 503")
+    assert item.transcript_poll_at >= before + timedelta(minutes=5)
+
+    run_pass()  # not due yet
+    assert len(calls) == 1
+
+    run_due_passes(item)
+    assert (item.transcript_status, item.transcript) == (Status.COMPLETE, "Spoken text")
+    assert (item.transcript_error, item.transcript_retry_count) == ("", 0)
+
+
+@pytest.mark.parametrize(
+    "base,error,attempts",
+    [
+        (FREE, TranscriptionGenerationError("HTTP 503"), 4),
+        # The service has already given up on its job.
+        (FREE, TranscriptionJobFailed("Batch transcription job failed"), 1),
+        (PAID, TranscriptionGenerationError("HTTP 503"), 1),
+        ("https://voxhelm.example.ts.net.evil.example/v1", TranscriptionGenerationError("x"), 1),
+    ],
+)
+def test_transcript_attempts_are_bounded(monkeypatch, settings, base, error, attempts):
+    settings.ARCHIVE_TRANSCRIPTION_API_BASE = base
+    calls: list[int] = []
+    monkeypatch.setattr(services, "generate_item_transcript", failing(calls, error, 99, None))
+    item = podcast()
+    run_pass()
+    run_due_passes(item, passes=6)
+    assert len(calls) == attempts
+    assert (item.transcript_status, item.transcript_error) == (Status.FAILED, str(error))
+
+
+def test_failed_download_is_told_apart_from_a_failed_request(monkeypatch):
+    item = Item(pk=1, original_url="https://example.com/ep.mp3", kind=ItemKind.PODCAST_EPISODE)
+    monkeypatch.setattr(
+        "archive.transcriptions._open_direct_media",
+        failing([], MediaArchivalError("refused"), 9, None),
+    )
+    with pytest.raises(TranscriptionGenerationError) as failure:
+        generate_item_transcript(item)
+    assert failure.value.api_called is False
+
+
+def test_late_archive_keeps_a_scheduled_transcript_retry(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "generate_item_transcript",
+        failing(calls, TranscriptionGenerationError("HTTP 503"), 99, None),
+    )
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 1, archived)
+    )
+    item = podcast()
+    run_pass()
+    Item.objects.update(media_archive_retry_at=timezone.now())
+    run_pass()
+    item.refresh_from_db()
+    assert item.has_archived_audio
+    assert (len(calls), item.transcript_retry_count) == (1, 1)
+    assert (item.transcript_status, item.transcript_error) == (Status.PENDING, "HTTP 503")
+
+
+def test_scheduled_retries_stop_when_the_api_may_charge(monkeypatch, settings, voxhelm):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "generate_item_transcript",
+        failing(calls, TranscriptionGenerationError("HTTP 503"), 99, None),
+    )
+    log, script = voxhelm
+    script[:] = ["HTTP 503"] * 9
+    episode = podcast()
+    page = capture(
+        original_url="https://example.com/other",
+        kind=ItemKind.ARTICLE,
+        classification_rule="explicit_kind",
+    )
+    run_pass()
+    settings.ARCHIVE_FREE_API_HOSTS = []
+    run_due_passes(episode, passes=3)
+    page.refresh_from_db()
+    assert (len(calls), log) == (1, ["submit"])
+    assert (episode.transcript_status, episode.transcript_error) == (
+        Status.FAILED,
+        services.RETRY_MAY_COST,
+    )
+    assert (page.article_audio_status, page.article_audio_error) == (
+        Status.FAILED,
+        services.RETRY_MAY_COST,
+    )
+
+
+def test_rows_failed_before_the_retry_fields_stay_untouched(monkeypatch):
+    monkeypatch.setattr(
+        services, "generate_item_transcript", failing([], AssertionError(), 9, None)
+    )
+    Item.objects.create(
+        original_url="https://example.com/old",
+        audio_url="https://example.com/old.mp3",
+        kind=ItemKind.PODCAST_EPISODE,
+        archived_audio_path="items/1/audio/old.mp3",
+        enrichment_status=Status.FAILED,
+        transcript_status=Status.FAILED,
+        summary_status=Status.COMPLETE,
+        article_audio_status=Status.FAILED,
+    )
+    assert services.claim_pending_item() is None
+
+
+# Metadata retries
+
+
+@pytest.mark.parametrize("title", ["", "From the share sheet"])
+def test_metadata_recovers_from_one_failure(monkeypatch, title):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing(
+            calls,
+            MetadataExtractionError("HTTP 503"),
+            1,
+            lambda url, timeout: ExtractedMetadata(
+                title="Page title", audio_url="https://example.com/ep.mp3"
+            ),
+        ),
+    )
+    monkeypatch.setattr(services, "generate_item_transcript", lambda item, timeout: "Spoken text")
+    item = capture(title=title)
+    run_pass()
+    item.refresh_from_db()
+    assert item.enrichment_status == (Status.COMPLETE if title else Status.FAILED)
+    assert item.enrichment_error == "HTTP 503"
+    run_pass()  # not due yet
+    assert len(calls) == 1
+
+    run_due_passes(item)
+    assert item.title == (title or "Page title")
+    assert item.audio_url == "https://example.com/ep.mp3"
+    assert (item.enrichment_status, item.enrichment_error) == (Status.COMPLETE, "")
+    assert (item.enrichment_retry_count, item.enrichment_retry_at) == (0, None)
+    assert (item.has_archived_audio, item.transcript) == (True, "Spoken text")
+
+
+def test_metadata_retry_keeps_the_schedule_of_failed_archival(monkeypatch):
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing([], MetadataExtractionError("x"), 1, lambda *a, **k: ExtractedMetadata(title="T")),
+    )
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 99, None)
+    )
+    monkeypatch.setattr(services, "generate_item_transcript", lambda item, timeout: "Spoken text")
+    item = podcast()
+    run_pass()
+    item.refresh_from_db()
+    due = item.media_archive_retry_at
+    Item.objects.update(enrichment_retry_at=timezone.now())
+    run_pass()
+    item.refresh_from_db()
+    assert (item.enrichment_status, item.media_archive_status) == (Status.COMPLETE, Status.FAILED)
+    assert (item.media_archive_retry_count, item.media_archive_retry_at) == (1, due)
+
+
+def test_metadata_retry_does_not_extend_a_retry_of_archival_due_with_it(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing([], MetadataExtractionError("x"), 1, lambda *a, **k: ExtractedMetadata(title="T")),
+    )
+    monkeypatch.setattr(
+        services, "archive_item_audio", failing(calls, MediaArchivalError("HTTP 503"), 99, None)
+    )
+    monkeypatch.setattr(services, "generate_item_transcript", lambda item, timeout: "Spoken text")
+    item = podcast()
+    run_pass()
+    run_due_passes(item)
+    assert item.enrichment_error == ""
+    assert (len(calls), item.media_archive_retry_count) == (2, 2)
+    run_due_passes(item, passes=5)
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("title", ["", "From the share sheet"])
+def test_metadata_attempts_are_bounded(monkeypatch, title):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing(calls, MetadataExtractionError("HTTP 404"), 99, None),
+    )
+    item = capture(title=title)
+    run_pass()
+    run_due_passes(item, passes=6)
+    assert len(calls) == 4
+    assert item.enrichment_status == (Status.COMPLETE if title else Status.FAILED)
+    assert item.enrichment_error == "HTTP 404"
+    assert services.claim_pending_item() is None
+
+
+# Article audio
+
+
+@pytest.fixture
+def voxhelm(monkeypatch):
+    """A scripted job API: each entry is a job state or an error message."""
+    log: list[str] = []
+    script: list[str] = []
+
+    def answer(call, job_id):
+        log.append(call)
+        state = script.pop(0) if script else "succeeded"
+        if state not in {"queued", "running", "succeeded", "failed"}:
+            raise ArticleAudioGenerationError(state)
+        path = "/v1/jobs/audio.mp3" if state == "succeeded" else ""
+        return ArticleAudioJobUpdate(job_id, state, path, "failed" if state == "failed" else "")
+
+    monkeypatch.setattr(
+        article_audio,
+        "_submit_synthesis_job",
+        lambda *a, **k: answer("submit", f"job-{log.count('submit') + 1}"),
+    )
+    monkeypatch.setattr(
+        article_audio,
+        "_poll_synthesis_job",
+        lambda job_id, **k: answer(f"poll {job_id}", job_id),
+    )
+    return log, script
+
+
+@pytest.mark.parametrize("base", [FREE, PAID])
+def test_article_audio_survives_a_failed_poll(voxhelm, settings, base):
+    settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = base
+    log, script = voxhelm
+    script[:] = ["queued", "HTTP 502", "running", "succeeded"]
+    item = article()
+    run_pass()
+    run_due_passes(item)
+    assert (item.article_audio_status, item.article_audio_error) == (Status.PENDING, "HTTP 502")
+    run_due_passes(item, passes=2)
+    assert log == ["submit", "poll job-1", "poll job-1", "poll job-1"]
+    assert (item.article_audio_status, item.article_audio_error) == (Status.COMPLETE, "")
+    assert item.article_audio_retry_count == 0
+
+
+@pytest.mark.parametrize("base,submissions", [(FREE, 4), (PAID, 1)])
+def test_article_audio_submissions_are_bounded(voxhelm, settings, base, submissions):
+    settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = base
+    log, script = voxhelm
+    script[:] = ["HTTP 503"] * 9
+    item = article()
+    run_pass()
+    run_due_passes(item, passes=6)
+    assert log == ["submit"] * submissions
+    assert (item.article_audio_status, item.article_audio_error) == (Status.FAILED, "HTTP 503")
+
+
+def test_article_audio_polls_are_bounded(voxhelm):
+    log, script = voxhelm
+    script[:] = ["queued", *["HTTP 502"] * 9]
+    item = article()
+    run_pass()
+    run_due_passes(item, passes=6)
+    assert log == ["submit", *["poll job-1"] * 4]
+    assert (item.article_audio_status, item.article_audio_job_id) == (Status.FAILED, "")
+
+
+@pytest.mark.parametrize("tool", ["admin", "command"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_failed_article_audio_can_be_started_again(voxhelm, tool, legacy):
+    log, script = voxhelm
+    script[:] = ["queued", "failed", "queued"]
+    item = article()
+    run_pass()
+    run_due_passes(item, passes=3)
+    assert log == ["submit", "poll job-1"]
+    assert (item.article_audio_status, item.article_audio_error) == (Status.FAILED, "failed")
+    if legacy:
+        Item.objects.filter(pk=item.pk).update(article_audio_job_id="job-1")
+
+    if tool == "admin":
+        services.request_item_reprocess(item)
+    else:
+        call_command(
+            "reprocess_items", "--ids", str(item.pk), "--only", "article_audio", stdout=StringIO()
+        )
+    run_pass()
+    run_due_passes(item)
+    assert log[2:] == ["submit", "poll job-2"]
+    assert item.article_audio_status == Status.COMPLETE
+
+
+def test_reprocessing_forgets_a_dead_job_while_the_kind_is_provisional(voxhelm, monkeypatch):
+    log, _script = voxhelm
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        lambda url, timeout: ExtractedMetadata(title="T", kind_hint="article"),
+    )
+    item = capture()
+    Item.objects.filter(pk=item.pk).update(
+        kind=ItemKind.ARTICLE,
+        classification_rule="metadata_article",
+        article_audio_status=Status.FAILED,
+        article_audio_job_id="job-dead",
+    )
+    services.request_item_reprocess(item)
+    assert item.kind == ItemKind.LINK
+    run_pass()
+    item.refresh_from_db()
+    assert item.kind == ItemKind.ARTICLE
+    assert log == ["submit"]
+
+
+def test_metadata_retry_keeps_the_error_of_waiting_article_audio(voxhelm, monkeypatch):
+    log, script = voxhelm
+    script[:] = ["HTTP 503"]
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing([], MetadataExtractionError("x"), 1, lambda *a, **k: ExtractedMetadata(title="T")),
+    )
+    item = article()
+    run_pass()
+    Item.objects.update(enrichment_retry_at=timezone.now())
+    run_pass()
+    item.refresh_from_db()
+    assert (item.enrichment_error, log) == ("", ["submit"])
+    assert (item.article_audio_status, item.article_audio_error) == (Status.PENDING, "HTTP 503")
+
+
+def test_metadata_retry_keeps_the_error_of_failed_article_audio(voxhelm, monkeypatch, settings):
+    settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = PAID
+    log, script = voxhelm
+    script[:] = ["HTTP 503"]
+    monkeypatch.setattr(
+        services,
+        "extract_metadata_from_url",
+        failing([], MetadataExtractionError("x"), 1, lambda *a, **k: ExtractedMetadata(title="T")),
+    )
+    item = article()
+    run_pass()
+    run_due_passes(item, passes=2)
+    assert item.enrichment_error == ""
+    assert log == ["submit"]
+    assert (item.article_audio_status, item.article_audio_error) == (Status.FAILED, "HTTP 503")
+
+
+# Long links
+
+
+def test_long_shared_link_is_captured(client, settings):
+    settings.ARCHIVE_API_TOKEN = "token"
+    url = "https://example.com/article?utm_campaign=" + "x" * 1000
+    response = client.post(
+        "/api/items/",
+        json.dumps({"url": url}),
+        content_type="application/json",
+        headers={"Authorization": "Bearer token"},
+    )
+    assert response.status_code == 201
+    assert Item.objects.get().original_url == url
+
+
+# Text pages under media URLs
+
+
+@pytest.mark.parametrize(
+    "content_type,stored_type",
+    [
+        ("text/html; charset=utf-8", None),
+        ("text/plain", None),
+        ("application/xhtml+xml", None),
+        ("application/json", None),
+        ("audio/mpeg", "audio/mpeg"),
+        ("application/octet-stream", "application/octet-stream"),
+        # Missing and malformed headers say nothing about the body.
+        (None, "application/octet-stream"),
+        ("mp3", "application/octet-stream"),
+    ],
+)
+def test_text_page_is_not_archived_as_audio(
+    synthetic_public_response,  # noqa: F811
+    content_type,
+    stored_type,
+):
+    synthetic_public_response({"content_type": content_type})
+    if stored_type is None:
+        item = Item.objects.create(
+            original_url="https://example.test/ep",
+            audio_url="https://example.test/ep.mp3",
+            kind=ItemKind.PODCAST_EPISODE,
+        )
+        with pytest.raises(MediaArchivalError, match="text page instead of media"):
+            archive_item_audio(item)
+    else:
+        request = Request("https://example.test/ep.mp3")
+        with media_archival._open_direct_media(request, timeout=30) as response:
+            assert response.headers.get_content_type() == stored_type
+
+
+# Storage requests under the write lock
+
+
+HANGING_STORAGE_SCRIPT = """
+import socket, time
+import django
+django.setup()
+from django.core.files.storage import storages
+from django.core.management import call_command
+from archive.media_storage import delete_unreferenced_archive_media_paths
+
+call_command("migrate", verbosity=0)
+silent = socket.create_server(("127.0.0.1", PORT))  # accepts, never answers
+started = time.monotonic()
+try:
+    delete_unreferenced_archive_media_paths(("items/1/audio/x.mp3",), owns_reservation=True)
+except Exception as exc:
+    assert "Timeout" in type(exc).__name__, repr(exc)
+else:
+    raise AssertionError("the storage never answered")
+# Writers waiting for the lock give up after five seconds.
+assert time.monotonic() - started < 4.5, time.monotonic() - started
+locked, normal = storages["archive_media_locked"], storages["archive_media"]
+assert (locked.bucket_name, locked.endpoint_url) == (normal.bucket_name, normal.endpoint_url)
+assert locked.client_config.s3 == normal.client_config.s3 == {"addressing_style": "path"}
+assert normal.client_config.read_timeout == 60
+"""
+
+
+def test_hanging_storage_releases_the_write_lock_within_the_busy_timeout(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        port = probe.getsockname()[1]
+    result = subprocess.run(
+        [sys.executable, "-c", HANGING_STORAGE_SCRIPT.replace("PORT", str(port))],
+        cwd=Path(__file__).resolve().parents[1] / "src" / "django",
+        env={
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "config.settings.base",
+            "DJANGO_DB_PATH": str(tmp_path / "db.sqlite3"),
+            "ARCHIVE_MEDIA_STORAGE_BACKEND": "storages.backends.s3.S3Storage",
+            "ARCHIVE_MEDIA_STORAGE_BUCKET_NAME": "bucket",
+            "ARCHIVE_MEDIA_STORAGE_ENDPOINT_URL": f"http://127.0.0.1:{port}",
+            "ARCHIVE_MEDIA_STORAGE_ACCESS_KEY_ID": "synthetic",
+            "ARCHIVE_MEDIA_STORAGE_SECRET_ACCESS_KEY": "synthetic",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

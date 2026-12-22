@@ -72,6 +72,7 @@ VIDEO_CONTENT_TYPE_SUFFIXES = {
 
 
 DIRECT_MEDIA_BUDGET_EXCEEDED = "Media source exceeded the elapsed download budget"
+TEXT_INSTEAD_OF_MEDIA = "the source returned a text page instead of media"
 # archive/video_page_download.py exits with this status when a downloaded source
 # passed max_source_bytes (it runs isolated and cannot share the constant).
 VIDEO_PAGE_SOURCE_LIMIT_EXIT_CODE = 3
@@ -311,10 +312,21 @@ def _open_direct_media(request: Request, *, timeout: float, max_bytes: int | Non
             raise error
         if not all(isinstance(metadata.get(key), str) for key in ("url", "content_type")):
             raise MediaArchivalError(invalid_result)
+        if _is_text_content_type(metadata["content_type"]):
+            # A login or error page served with status 200 under a media URL.
+            error = MediaArchivalError(f"Media download failed: {TEXT_INSTEAD_OF_MEDIA}")
+            error.safe_detail = TEXT_INSTEAD_OF_MEDIA
+            raise error
         headers = Message()
         headers["Content-Type"] = metadata["content_type"]
         with path.open("rb") as source:
             yield addinfourl(source, headers, metadata["url"])
+
+
+def _is_text_content_type(content_type: str) -> bool:
+    return content_type.startswith("text/") or content_type.endswith(
+        ("/xml", "+xml", "/json", "+json")
+    )
 
 
 def _archive_direct_audio(item: Item, source_url: str, deadline: float) -> ArchivedAudio:

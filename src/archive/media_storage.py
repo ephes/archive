@@ -11,6 +11,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Q
 
 ARCHIVE_MEDIA_STORAGE_ALIAS = "archive_media"
+LOCKED_ARCHIVE_MEDIA_STORAGE_ALIAS = "archive_media_locked"
 ARCHIVE_MEDIA_PATH_FIELDS = ("archived_audio_path", "archived_video_path", "article_audio_file")
 
 
@@ -30,6 +31,13 @@ class ArchiveMediaDeletionError(RuntimeError):
             f"Media deletion incomplete after {len(deleted_paths)} confirmed storage deletes"
         )
         self.deleted_paths = deleted_paths
+
+
+def _locked_archive_media_storage():
+    """The media storage for requests under the write lock, with short timeouts on S3."""
+    if LOCKED_ARCHIVE_MEDIA_STORAGE_ALIAS in storages.backends:
+        return storages[LOCKED_ARCHIVE_MEDIA_STORAGE_ALIAS]
+    return storages[ARCHIVE_MEDIA_STORAGE_ALIAS]
 
 
 def item_archive_media_paths(item) -> tuple[str, ...]:
@@ -64,7 +72,7 @@ def delete_unreferenced_archive_media_paths(
     """
     from archive.models import PendingArchiveMediaUpload
 
-    storage = storages[ARCHIVE_MEDIA_STORAGE_ALIAS]
+    storage = _locked_archive_media_storage()
     deleted_paths: list[str] = []
     try:
         for path in _normalized_unique_paths(paths):
@@ -264,7 +272,7 @@ def reconcile_upload_reservation(
     if owner_item_id is None or snapshot["owner_attempt"] is None:
         return ReservationReconciliation(state="unowned", prefix=prefix)
 
-    storage = storages[ARCHIVE_MEDIA_STORAGE_ALIAS]
+    storage = _locked_archive_media_storage() if apply else storages[ARCHIVE_MEDIA_STORAGE_ALIAS]
     deleted: list[str] = []
     release_attempted = False
     try:

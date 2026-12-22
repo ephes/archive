@@ -254,9 +254,6 @@ def _skip_reason(item: Item, step: str, *, regenerate: bool = False) -> str:
         item.kind != ItemKind.ARTICLE or item.has_generated_article_audio
     ):
         return "article audio not applicable"
-    if step == "article_audio" and item.article_audio_job_id:
-        # Releasing would only re-poll the old synthesis job, not synthesize again.
-        return "article audio has an earlier synthesis job"
     return ""
 
 
@@ -324,6 +321,7 @@ def _requeue(
                     transcript_generated=False,
                     transcript_status=EnrichmentStatus.PENDING,
                     transcript_error="",
+                    transcript_retry_count=0,
                     # Transcribe afresh: never resume an earlier batch job.
                     transcript_job_id="",
                     transcript_job_ref="",
@@ -332,9 +330,12 @@ def _requeue(
                 )
             )
         elif step == "article_audio":
-            updated = failed_step.filter(article_audio_job_id="").update(
+            updated = failed_step.update(
                 article_audio_status=EnrichmentStatus.PENDING,
                 article_audio_error="",
+                article_audio_retry_count=0,
+                # Synthesize again: rows failed by older releases still name their dead job.
+                article_audio_job_id="",
                 article_audio_poll_at=None,
             )
         else:

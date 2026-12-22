@@ -7,10 +7,23 @@ from pathlib import Path
 
 import pytest
 
+# Journeys that drive today's code against an older schema need the columns added since.
+ADD_LATER_COLUMNS = r"""
+def add_later_columns():
+    with connection.cursor() as cursor:
+        for column in (
+            "enrichment_retry_count smallint unsigned NOT NULL DEFAULT 0",
+            "enrichment_retry_at datetime NULL",
+            "transcript_retry_count smallint unsigned NOT NULL DEFAULT 0",
+            "article_audio_retry_count smallint unsigned NOT NULL DEFAULT 0",
+        ):
+            cursor.execute("ALTER TABLE archive_item ADD COLUMN " + column)
+"""
+
 
 def run_journey(tmp_path, script):
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", ADD_LATER_COLUMNS + script],
         cwd=Path(__file__).resolve().parents[1] / "src" / "django",
         env={
             **os.environ,
@@ -39,6 +52,7 @@ pre = [("archive", "0022_item_transcript_job")]
 executor = MigrationExecutor(connection)
 indexed = [("archive", "0023_item_archive_public_feed_order")]
 executor.migrate(pre)
+add_later_columns()
 now = datetime(2026, 11, 1, tzinfo=UTC)
 # Deliberately tie publication times, with ineligible rows among the newest ids.
 rows = [Item(original_url=f"https://example.test/recent/{n}", title=f"Synthetic {n}",
@@ -119,8 +133,9 @@ from archive.views import weekly_items_json
 
 pre = [("archive", "0023_item_archive_public_feed_order")]
 executor = MigrationExecutor(connection)
-latest = executor.loader.graph.leaf_nodes("archive")
+indexed = [("archive", "0024_item_archive_public_week_order")]
 executor.migrate(pre)
+add_later_columns()
 now = datetime(2026, 7, 1, 12, tzinfo=UTC)
 rows = Item.objects.bulk_create([
     Item(original_url=f"https://example.test/week/{n}", title=f"Synthetic {n}",
@@ -166,7 +181,7 @@ def read_week():
     return measurements
 
 baseline = read_week()
-MigrationExecutor(connection).migrate(latest)
+MigrationExecutor(connection).migrate(indexed)
 for (plan, ticks), (baseline_plan, baseline_ticks) in zip(read_week(), baseline, strict=True):
     assert "archive_public_week_order" not in baseline_plan, baseline_plan
     assert "archive_public_week_order" in plan, plan
@@ -260,7 +275,9 @@ executor.migrate([pre])
 Item = executor.loader.project_state([pre]).apps.get_model("archive", "Item")
 content = dict(title="Titlemarker", short_summary="Shortmarker", long_summary="Longmarker",
                notes="Notesmarker café", transcript="Transcriptmarker 日本語")
-row = Item.objects.create(original_url="https://example.test/seed", **content)
+row = Item.objects.create(
+    original_url="https://example.test/seed", transcript_status="failed", **content
+)
 
 def migrate(target):
     executor = MigrationExecutor(connection)
@@ -289,7 +306,12 @@ def exercise(Item):
     assert matches("Replacementmarker") == set()
     assert matches("Transcriptmarker") == {row.pk}
 
-exercise(migrate(latest))
+upgraded = migrate(latest)
+exercise(upgraded)
+# An earlier failure may have been a paid attempt, but nothing schedules a retry for it.
+seed = upgraded.objects.get(pk=row.pk)
+assert (seed.transcript_retry_count, seed.transcript_poll_at) == (1, None)
+assert (seed.enrichment_retry_at, seed.article_audio_retry_count) == (None, 0)
 # Cross every later Item schema change backwards, then remove the FTS installation itself.
 exercise(migrate([("archive", "0011_item_search_fts")]))
 migrate([pre])
@@ -677,6 +699,7 @@ django.setup()
 previous = [("archive", "0024_item_archive_public_week_order")]
 executor = MigrationExecutor(connection)
 executor.migrate(previous)
+add_later_columns()
 Item = executor.loader.project_state(previous).apps.get_model("archive", "Item")
 shared_at = datetime(2026, 11, 1, tzinfo=UTC)
 explicit_date = shared_at - timedelta(days=1)

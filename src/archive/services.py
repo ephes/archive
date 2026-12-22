@@ -7,13 +7,16 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import partial
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import router, transaction
 from django.db.models import Case, F, Q, Value, When
+from django.http.request import validate_host
 from django.utils import timezone
 
 from archive.article_audio import (
+    ArticleAudioGenerationError,
     can_generate_article_audio,
     generate_item_article_audio,
     store_generated_article_audio,
@@ -27,7 +30,11 @@ from archive.classification import (
 from archive.classification import (
     infer_kind as classify_infer_kind,
 )
-from archive.media_archival import archive_item_audio, can_archive_audio
+from archive.media_archival import (
+    archive_item_audio,
+    archive_media_source,
+    can_archive_audio,
+)
 from archive.media_storage import (
     delete_unreferenced_archive_media_paths,
     item_archive_media_paths,
@@ -44,6 +51,7 @@ from archive.transcription_config import (
 )
 from archive.transcriptions import (
     BatchTranscriptionJob,
+    TranscriptionGenerationError,
     TranscriptionJobFailed,
     TranscriptionPending,
     can_transcribe_item,
@@ -52,12 +60,14 @@ from archive.transcriptions import (
 )
 
 logger = logging.getLogger(__name__)
-SUMMARY_RETRY_DELAYS = (
+RETRY_DELAYS = (
     timedelta(minutes=5),
     timedelta(minutes=30),
     timedelta(hours=2),
 )
-MEDIA_ARCHIVE_RETRY_DELAYS = SUMMARY_RETRY_DELAYS
+SUMMARY_RETRY_DELAYS = RETRY_DELAYS
+MEDIA_ARCHIVE_RETRY_DELAYS = RETRY_DELAYS
+RETRY_MAY_COST = "Automatic retry cancelled: the configured API is no longer listed as free"
 TRANSCRIBABLE_ITEM_KINDS = (ItemKind.PODCAST_EPISODE, ItemKind.VIDEO)
 SOURCE_VERSION_FIELDS = (
     "original_url",
@@ -213,6 +223,8 @@ def prepare_item_for_enrichment(item: Item) -> Item:
     else:
         item.enrichment_status = EnrichmentStatus.PENDING
         item.enrichment_error = ""
+    item.enrichment_retry_count = 0
+    item.enrichment_retry_at = None
 
     if _has_generated_summaries(item):
         item.summary_status = EnrichmentStatus.COMPLETE
@@ -235,6 +247,7 @@ def prepare_item_for_enrichment(item: Item) -> Item:
         item.transcript_error = ""
         # Keep a running batch job (it is polled, never uploaded again), but poll it now.
         item.transcript_poll_at = None
+    item.transcript_retry_count = 0
 
     if item.has_archived_audio:
         item.media_archive_status = EnrichmentStatus.COMPLETE
@@ -252,6 +265,10 @@ def prepare_item_for_enrichment(item: Item) -> Item:
         item.media_archive_retry_count = 0
         item.media_archive_retry_at = None
 
+    if item.article_audio_status == EnrichmentStatus.FAILED:
+        # Synthesize again: rows failed by older releases still name their dead job.
+        # The kind may be provisional here, so do not depend on it.
+        item.article_audio_job_id = ""
     if item.has_generated_article_audio:
         item.article_audio_status = EnrichmentStatus.COMPLETE
         item.article_audio_error = ""
@@ -265,6 +282,7 @@ def prepare_item_for_enrichment(item: Item) -> Item:
         item.article_audio_status = EnrichmentStatus.COMPLETE
         item.article_audio_error = ""
         item.article_audio_poll_at = None
+    item.article_audio_retry_count = 0
     return item
 
 
@@ -448,6 +466,10 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
     stored_job = _stored_transcript_job(item)
     try:
         if stored_job is None:
+            if item.transcript_retry_count and not _is_free_api(
+                settings.ARCHIVE_TRANSCRIPTION_API_BASE
+            ):
+                raise TranscriptionGenerationError(RETRY_MAY_COST)
             transcript = generate_item_transcript(item=item, timeout=timeout)
         else:
             # Poll the running job; never upload the audio again for it.
@@ -462,7 +484,14 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
                 item, TranscriptionPending(stored_job, poll_error=str(exc)), expected=result_state
             )
         logger.exception("Transcript generation failed for item %s", item.pk)
-        return _mark_transcript_failure(item, str(exc), expected=failure_state)
+        return _mark_transcript_failure(
+            item,
+            str(exc),
+            expected=failure_state,
+            # The service itself gave up on a failed job, so the archive does not insist.
+            retry=not isinstance(exc, TranscriptionJobFailed),
+            api_called=getattr(exc, "api_called", True),
+        )
 
     with transaction.atomic(using=using):
         item.refresh_from_db(from_queryset=Item.objects.using(using).select_for_update())
@@ -473,12 +502,14 @@ def enrich_item_transcript(item: Item, timeout: int = 300) -> bool:
             item.transcript_generated = True
         item.transcript_status = EnrichmentStatus.COMPLETE
         item.transcript_error = ""
+        item.transcript_retry_count = 0
         _clear_transcript_job(item)
         update_fields = [
             "transcript",
             "transcript_generated",
             "transcript_status",
             "transcript_error",
+            "transcript_retry_count",
             *TRANSCRIPT_JOB_FIELDS,
         ]
 
@@ -514,6 +545,38 @@ def _clear_transcript_job(item: Item) -> None:
     item.transcript_job_ref = ""
     item.transcript_job_submitted_at = None
     item.transcript_poll_at = None
+
+
+def _is_free_api(base_url: str) -> bool:
+    """Whether the operator lists the API's host as free of charge per request."""
+    try:
+        host = urlsplit(base_url).hostname or ""
+    except ValueError:
+        return False
+    return validate_host(host, settings.ARCHIVE_FREE_API_HOSTS)
+
+
+def _requeue_transcript_for_archived_media(item: Item) -> None:
+    """Transcribe the newly archived file when no earlier attempt produced a transcript.
+
+    YouTube pages and large audio files have no transcribable source until then.
+    """
+    if item.has_transcript or not can_transcribe_item(item):
+        return
+    if item.transcript_status not in {EnrichmentStatus.COMPLETE, EnrichmentStatus.FAILED}:
+        # Queued, or waiting for a scheduled retry, which will use the archived file.
+        return
+    if (
+        item.transcript_status == EnrichmentStatus.FAILED
+        and item.transcript_retry_count
+        and not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
+    ):
+        # The one attempt at a service that may charge has been made.
+        return
+    item.transcript_status = EnrichmentStatus.PENDING
+    item.transcript_error = ""
+    item.transcript_retry_count = 0
+    _clear_transcript_job(item)
 
 
 def _mark_transcript_pending(item: Item, pending: TranscriptionPending, *, expected: dict) -> bool:
@@ -623,6 +686,10 @@ def enrich_item_media_archive(item: Item, timeout: int = 300) -> bool:
         "media_archive_error",
         "media_archive_retry_count",
         "media_archive_retry_at",
+        "transcript_status",
+        "transcript_error",
+        "transcript_retry_count",
+        *TRANSCRIPT_JOB_FIELDS,
     ]
     old_values = {field: getattr(item, field) for field in published_fields}
     old_paths = item_archive_media_paths(item)
@@ -644,6 +711,7 @@ def enrich_item_media_archive(item: Item, timeout: int = 300) -> bool:
                 item.media_archive_error = ""
                 item.media_archive_retry_count = 0
                 item.media_archive_retry_at = None
+                _requeue_transcript_for_archived_media(item)
                 item.save(using=using, update_fields=published_fields)
                 # The reservations end in the transaction that commits the references,
                 # so the new objects are never both unreserved and unreferenced.
@@ -738,17 +806,24 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
                 )
         return True
 
+    # Asking for a job's state is always free; submitting a new job may not be.
+    retry = bool(item.article_audio_job_id.strip()) or _is_free_api(
+        settings.ARCHIVE_ARTICLE_AUDIO_API_BASE
+    )
     try:
+        if item.article_audio_retry_count and not retry:
+            raise ArticleAudioGenerationError(RETRY_MAY_COST)
         update = generate_item_article_audio(item=item, timeout=timeout)
     except Exception as exc:
         logger.exception("Article audio generation failed for item %s", item.pk)
-        return _mark_article_audio_failure(item, str(exc), expected=captured)
+        return _mark_article_audio_failure(item, str(exc), expected=captured, retry=retry)
 
     with transaction.atomic(using=using):
         item.refresh_from_db(from_queryset=Item.objects.using(using).select_for_update())
         if _item_state(item, captured) != captured:
             return True
         item.article_audio_error = ""
+        item.article_audio_retry_count = 0
         if update.is_complete:
             item.article_audio_job_id = update.job_id
             item.article_audio_artifact_path = update.artifact_path
@@ -764,6 +839,7 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
                     "article_audio_status",
                     "article_audio_error",
                     "article_audio_poll_at",
+                    "article_audio_retry_count",
                 ],
             )
         elif update.is_pending:
@@ -777,11 +853,14 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
                     "article_audio_status",
                     "article_audio_error",
                     "article_audio_poll_at",
+                    "article_audio_retry_count",
                 ],
             )
             return True
         else:
-            return _mark_article_audio_failure(item, update.error_message, expected=captured)
+            return _mark_article_audio_failure(
+                item, update.error_message, expected=captured, retry=False
+            )
 
     record_step_outcome(ProcessingStep.ARTICLE_AUDIO, succeeded=True, item_id=item.pk, using=using)
     try:
@@ -911,6 +990,7 @@ def claim_pending_item(*, exclude_ids: set[int] | None = None) -> Item | None:
             .exclude(_processing_item_query())
             .filter(
                 Q(enrichment_status=EnrichmentStatus.PENDING)
+                | Q(enrichment_retry_at__lte=eligible_at)
                 | _claimable_media_archive_query(eligible_at)
                 | _claimable_transcript_query(eligible_at)
                 | _claimable_summary_query(eligible_at)
@@ -924,10 +1004,13 @@ def claim_pending_item(*, exclude_ids: set[int] | None = None) -> Item | None:
             return None
 
         update_fields: list[str] = []
-        if item.enrichment_status == EnrichmentStatus.PENDING:
+        if item.enrichment_status == EnrichmentStatus.PENDING or (
+            item.enrichment_retry_at is not None and item.enrichment_retry_at <= eligible_at
+        ):
             item.enrichment_status = EnrichmentStatus.PROCESSING
             item.enrichment_error = ""
-            update_fields.extend(["enrichment_status", "enrichment_error"])
+            item.enrichment_retry_at = None
+            update_fields.extend(["enrichment_status", "enrichment_error", "enrichment_retry_at"])
         if _summary_should_start(item, eligible_at):
             item.summary_status = EnrichmentStatus.PROCESSING
             item.summary_error = ""
@@ -1040,6 +1123,7 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
         identity = ("original_url", "enrichment_status", "processing_started_at")
         if not _current_result(item, "enrichment", {key: captured[key] for key in identity}):
             return True
+        previous_media_source = archive_media_source(item)
         update_fields: list[str] = []
         if not item.title and metadata.title:
             item.title = metadata.title
@@ -1092,9 +1176,24 @@ def _enrich_item_metadata_fields(item: Item, timeout: int = 15) -> bool:
 
         item.enrichment_status = EnrichmentStatus.COMPLETE
         item.enrichment_error = ""
-        _refresh_media_archive_state(item, update_fields)
+        item.enrichment_retry_count = 0
+        item.enrichment_retry_at = None
+        if (
+            item.media_archive_status not in {EnrichmentStatus.FAILED, EnrichmentStatus.PROCESSING}
+            or archive_media_source(item) != previous_media_source
+        ):
+            # A failed archival of the same source, or its retry claimed together with
+            # this step, keeps its own count and schedule.
+            _refresh_media_archive_state(item, update_fields)
         _refresh_article_audio_state(item, update_fields)
-        update_fields.extend(["enrichment_status", "enrichment_error"])
+        update_fields.extend(
+            [
+                "enrichment_status",
+                "enrichment_error",
+                "enrichment_retry_count",
+                "enrichment_retry_at",
+            ]
+        )
         item.save(using=using, update_fields=sorted(set(update_fields)))
         record_step_outcome(ProcessingStep.METADATA, succeeded=True, item_id=item.pk, using=using)
         return True
@@ -1118,7 +1217,18 @@ def _mark_metadata_failure(item: Item, error_message: str, *, expected: dict) ->
             item.enrichment_status = EnrichmentStatus.COMPLETE
         else:
             item.enrichment_status = EnrichmentStatus.FAILED
-        item.save(using=using, update_fields=["enrichment_status", "enrichment_error"])
+        # A shared title keeps the step complete, but the page may still name its media.
+        item.enrichment_retry_count += 1
+        item.enrichment_retry_at = _next_retry_at(item.enrichment_retry_count)
+        item.save(
+            using=using,
+            update_fields=[
+                "enrichment_status",
+                "enrichment_error",
+                "enrichment_retry_count",
+                "enrichment_retry_at",
+            ],
+        )
         record_step_outcome(ProcessingStep.METADATA, succeeded=False, item_id=item.pk, using=using)
         return False
 
@@ -1215,7 +1325,7 @@ def _mark_summary_failure(item: Item, error_message: str, *, expected: dict) -> 
             item.summary_retry_at = None
         else:
             item.summary_status = EnrichmentStatus.FAILED
-            item.summary_retry_at = _next_summary_retry_at(item.summary_retry_count)
+            item.summary_retry_at = _next_retry_at(item.summary_retry_count)
         item.save(
             using=using,
             update_fields=[
@@ -1228,7 +1338,10 @@ def _mark_summary_failure(item: Item, error_message: str, *, expected: dict) -> 
         return False
 
 
-def _mark_transcript_failure(item: Item, error_message: str, *, expected: dict) -> bool:
+def _mark_transcript_failure(
+    item: Item, error_message: str, *, expected: dict, retry: bool, api_called: bool
+) -> bool:
+    free = _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     using = item._state.db or router.db_for_write(Item, instance=item)
     with transaction.atomic(using=using):
         if not _refresh_current_failure(item, "transcript", expected):
@@ -1237,15 +1350,26 @@ def _mark_transcript_failure(item: Item, error_message: str, *, expected: dict) 
             ProcessingStep.TRANSCRIPT, succeeded=False, item_id=item.pk, using=using
         )
         item.transcript_error = error_message
+        # A failed step has no job to poll; a retry transcribes afresh.
+        _clear_transcript_job(item)
         if item.has_transcript:
             item.transcript_status = EnrichmentStatus.COMPLETE
         else:
             item.transcript_status = EnrichmentStatus.FAILED
-        # A failed step has no job to poll; a retry transcribes afresh.
-        _clear_transcript_job(item)
+            if free or api_called:
+                item.transcript_retry_count += 1
+            if free and retry:
+                item.transcript_poll_at = _next_retry_at(item.transcript_retry_count)
+                if item.transcript_poll_at is not None:
+                    item.transcript_status = EnrichmentStatus.PENDING
         item.save(
             using=using,
-            update_fields=["transcript_status", "transcript_error", *TRANSCRIPT_JOB_FIELDS],
+            update_fields=[
+                "transcript_status",
+                "transcript_error",
+                "transcript_retry_count",
+                *TRANSCRIPT_JOB_FIELDS,
+            ],
         )
         return False
 
@@ -1264,9 +1388,7 @@ def _mark_media_archive_failure(item: Item, error_message: str, *, expected: dic
             item.media_archive_retry_at = None
         else:
             item.media_archive_status = EnrichmentStatus.FAILED
-            item.media_archive_retry_at = _next_media_archive_retry_at(
-                item.media_archive_retry_count
-            )
+            item.media_archive_retry_at = _next_retry_at(item.media_archive_retry_count)
         item.save(
             using=using,
             update_fields=[
@@ -1279,7 +1401,9 @@ def _mark_media_archive_failure(item: Item, error_message: str, *, expected: dic
         return False
 
 
-def _mark_article_audio_failure(item: Item, error_message: str, *, expected: dict) -> bool:
+def _mark_article_audio_failure(
+    item: Item, error_message: str, *, expected: dict, retry: bool
+) -> bool:
     using = item._state.db or router.db_for_write(Item, instance=item)
     with transaction.atomic(using=using):
         if not _refresh_current_failure(item, "article_audio", expected):
@@ -1288,31 +1412,35 @@ def _mark_article_audio_failure(item: Item, error_message: str, *, expected: dic
             ProcessingStep.ARTICLE_AUDIO, succeeded=False, item_id=item.pk, using=using
         )
         item.article_audio_error = error_message
-        item.article_audio_status = EnrichmentStatus.FAILED
-        item.article_audio_poll_at = None
+        item.article_audio_retry_count += 1
+        item.article_audio_poll_at = (
+            _next_retry_at(item.article_audio_retry_count) if retry else None
+        )
+        if item.article_audio_poll_at is not None:
+            item.article_audio_status = EnrichmentStatus.PENDING
+        else:
+            item.article_audio_status = EnrichmentStatus.FAILED
+            # Polling the job again leads nowhere; reprocessing submits a new one.
+            item.article_audio_job_id = ""
         item.save(
             using=using,
             update_fields=[
+                "article_audio_job_id",
                 "article_audio_status",
                 "article_audio_error",
                 "article_audio_poll_at",
+                "article_audio_retry_count",
             ],
         )
         return False
 
 
-def _next_summary_retry_at(retry_count: int) -> datetime | None:
-    # retry_count tracks failures so far after incrementing in _mark_summary_failure:
+def _next_retry_at(retry_count: int) -> datetime | None:
+    # retry_count tracks failures so far, including the one being recorded:
     # 1/2/3 map to the configured backoff slots, and 4 means retries are exhausted.
-    if retry_count > len(SUMMARY_RETRY_DELAYS):
+    if retry_count > len(RETRY_DELAYS):
         return None
-    return timezone.now() + SUMMARY_RETRY_DELAYS[retry_count - 1]
-
-
-def _next_media_archive_retry_at(retry_count: int) -> datetime | None:
-    if retry_count > len(MEDIA_ARCHIVE_RETRY_DELAYS):
-        return None
-    return timezone.now() + MEDIA_ARCHIVE_RETRY_DELAYS[retry_count - 1]
+    return timezone.now() + RETRY_DELAYS[retry_count - 1]
 
 
 def _claimable_summary_query(now: datetime) -> Q:
@@ -1482,6 +1610,8 @@ def request_item_reprocess(item: Item, *, using: str | None = None) -> Item:
             [
                 "enrichment_status",
                 "enrichment_error",
+                "enrichment_retry_count",
+                "enrichment_retry_at",
                 "summary_status",
                 "summary_error",
                 "summary_retry_count",
@@ -1489,6 +1619,7 @@ def request_item_reprocess(item: Item, *, using: str | None = None) -> Item:
                 "transcript_status",
                 "transcript_error",
                 "transcript_generated",
+                "transcript_retry_count",
                 *TRANSCRIPT_JOB_FIELDS,
                 "media_archive_status",
                 "media_archive_error",
@@ -1497,7 +1628,9 @@ def request_item_reprocess(item: Item, *, using: str | None = None) -> Item:
                 "article_audio_status",
                 "article_audio_error",
                 "article_audio_generated",
+                "article_audio_job_id",
                 "article_audio_poll_at",
+                "article_audio_retry_count",
             ]
         )
         # Reprocess should always force a fresh metadata pass, even when the current
@@ -1717,9 +1850,10 @@ def _refresh_article_audio_state(item: Item, update_fields: list[str]) -> None:
         if item.article_audio_status == EnrichmentStatus.COMPLETE:
             item.article_audio_status = EnrichmentStatus.PENDING
             update_fields.append("article_audio_status")
-        if item.article_audio_error:
-            item.article_audio_error = ""
-            update_fields.append("article_audio_error")
+            if item.article_audio_error:
+                item.article_audio_error = ""
+                update_fields.append("article_audio_error")
+        # Otherwise keep the error of a failed step or of one waiting for its retry.
         return
 
     if item.article_audio_status != EnrichmentStatus.COMPLETE:

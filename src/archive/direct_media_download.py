@@ -85,6 +85,11 @@ def main() -> int:
             if expected_size is not None and expected_size > max_bytes:
                 raise _LimitExceeded(max_bytes)
             content_type = response.headers.get_content_type()
+            declared_type = response.headers.get("Content-Type", "").strip().lower()
+            if not metadata_mode and not declared_type.startswith(content_type):
+                # A missing or malformed header reads as text/plain; it says nothing
+                # about the media.
+                content_type = "application/octet-stream"
             if metadata_mode and not supports_metadata_content_type(content_type):
                 raise ValueError(f"Unsupported content type: {content_type}")
             size = 0

@@ -1741,6 +1741,7 @@ def test_enrich_item_media_archive_records_archived_audio(monkeypatch) -> None:
         kind=ItemKind.PODCAST_EPISODE,
         enrichment_status=EnrichmentStatus.COMPLETE,
         summary_status=EnrichmentStatus.COMPLETE,
+        transcript="Saved transcript",
         transcript_status=EnrichmentStatus.COMPLETE,
         media_archive_status=EnrichmentStatus.PROCESSING,
     )
@@ -1764,6 +1765,7 @@ def test_enrich_item_media_archive_records_video_source_for_extracted_audio(monk
         media_url="https://cdn.example.com/video.mp4",
         enrichment_status=EnrichmentStatus.COMPLETE,
         summary_status=EnrichmentStatus.COMPLETE,
+        transcript="Saved transcript",
         transcript_status=EnrichmentStatus.COMPLETE,
         media_archive_status=EnrichmentStatus.PROCESSING,
     )

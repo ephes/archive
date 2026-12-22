@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Transcribe media that is archived only on a later attempt (YouTube pages and audio over
+  25 MiB stayed without a transcript for good).
+- Retry failed metadata extraction, transcription and article audio after 5 minutes,
+  30 minutes and 2 hours. Transcription and speech requests are retried only on hosts listed in
+  the new `ARCHIVE_FREE_API_HOSTS` (default: loopback and `.ts.net`); any other service may
+  charge and still gets one attempt. A failed status request no longer ends article audio whose
+  job is still running.
+- Start failed article audio again with `Reprocess selected items` or
+  `reprocess_items --only article_audio`; both used to ask for the same failed job forever.
+- Accept links of up to 2048 characters (previously 200) for `url`, `audio_url` and `media_url`,
+  and document share shortcuts that report a refused link. Migration `0026` rebuilds the item
+  table; back up the database first.
+- Limit S3 requests made while the database write lock is held to one short attempt, so hanging
+  storage no longer makes captures fail with `database is locked`.
+- Refuse text, HTML, XML and JSON responses as archived audio or video.
+
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a
   `RecursionError`, which the decoder relied on.

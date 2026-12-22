@@ -19,10 +19,10 @@ FIELDS = (
     "original_published_at",
 )
 LIMITS = {
-    "url": 200,
+    "url": 2048,
     "title": 500,
-    "audio_url": 200,
-    "media_url": 200,
+    "audio_url": 2048,
+    "media_url": 2048,
     "source": 255,
     "author": 255,
     "kind": 32,
@@ -169,7 +169,7 @@ def test_capture_normalizes_timestamp_to_utc(client, settings, value, expected):
 @pytest.mark.django_db
 def test_capture_accepts_model_length_boundaries_and_long_notes(client):
     url = "https://example.com/"
-    url += "a" * (200 - len(url))
+    url += "a" * (2048 - len(url))
     payload = {
         "url": url,
         "audio_url": url,

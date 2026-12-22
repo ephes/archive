@@ -567,10 +567,11 @@ Important values:
 - `ARCHIVE_TRANSCRIPTION_MODEL` defaults to `gpt-4o-mini-transcribe`
 - `ARCHIVE_TRANSCRIPTION_POLL_SECONDS` defaults to `60`: how long the worker waits before it asks
   Voxhelm again about a running batch transcription job
-- `ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS` defaults to `7200`: a batch job that is still
-  unfinished (or whose status cannot be read) this long after submission fails the transcript step.
+- `ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS` defaults to `7200`: a batch job that Voxhelm still reports
+  as running this long after its start (`started_at`, else its submission) fails the transcript step.
   This limit must be finite and strictly positive. A long recording's job gets at least its archived
-  audio size divided by `ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND`.
+  audio size divided by `ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND`. While a job is queued, or
+  its status cannot be read, the limit is at least 24 hours after submission.
 - `ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND` defaults to `16384` (16 KiB/s, roughly a 128 kbit/s
   recording in real time): the age limit of a batch job grows to `size / rate` seconds, so a 12-hour
   recording of about 675 MiB may run 12 hours before it is given up
@@ -639,7 +640,8 @@ The metadata worker's `--timeout` (default 15 seconds) is one total fetch budget
 including DNS, connection, redirects and HTML body reads. A guarded downloader
 subprocess is killed and reaped on expiry; public-address validation, DNS pinning
 and the 1 MiB metadata window still apply. Parsing uses an incremental text decoder
-for the declared charset and falls back to UTF-8 for unknown or unsupported charset
+for the charset of the HTTP header, or else the one the page declares itself (see "Generated
+summary text"), and falls back to UTF-8 for unknown or unsupported charset
 declarations, including UTF-16 or UTF-32 declarations on a response without a
 byte order mark. Body media candidates are parsed within the same byte window.
 Each page admits at most 10,000 JSON-LD values across its scripts, including nested
@@ -875,13 +877,16 @@ transcription is also asynchronous and writes transcript text back onto the item
 source is available, preferring archived local audio first, then archived local video, and falling back to
 direct remote media URLs within the sync API size limit. Oversized archived local audio now stages into
 Voxhelm's batch upload path (`POST /v1/uploads` plus `POST /v1/jobs` with `input.kind=upload`) instead of
-trying to chunk/transcode inside Archive. The worker does not wait for that job: it stores the job id on the
+trying to chunk/transcode inside Archive. Archived `.opus` and `.aac` audio, which transcription APIs
+refuse unless its stored content type is one they know (such as `audio/ogg`), is converted to a temporary mono MP3 (64 kbit/s, at most 1 GiB) with `ffmpeg` first; the size of
+that MP3 decides between both paths, and the archived file stays as it is. The worker does not wait for that job: it stores the job id on the
 item (`transcript_job_id`, with the job's source fingerprint and submission time), leaves the transcript step
 `pending` with a `transcript_poll_at` time `ARCHIVE_TRANSCRIPTION_POLL_SECONDS` later, and moves on to other
 items. A later pass makes one `GET /v1/jobs/<id>` request: a running job is polled again later, a failed job
 fails the step and forgets the job, and a finished job is checked and stored. A stored job is never uploaded
 again. Transient status or segment artifact read failures, including on immediate completion,
-keep the job and retry until `ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS` after submission
+keep the job and retry until 24 hours after submission, as for a job still waiting in Voxhelm's
+queue. A running job is given up `ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS` after its start
 (2 hours, longer for long recordings, see `ARCHIVE_TRANSCRIPTION_JOB_MIN_BYTES_PER_SECOND`).
 Pending reconciliation measures age and schedules the next poll after locking and refreshing
 the item row. Because the job lives in the database, a worker restart or deploy picks the
@@ -979,7 +984,8 @@ Never force recovery while a worker is active.
 
 Operator note:
 
-- the worker host must have `ffmpeg` installed for video-derived local audio extraction
+- the worker host must have `ffmpeg` installed for video-derived local audio extraction and for
+  transcribing archived `.opus` and `.aac` audio
 - the worker host must have at least one supported JavaScript runtime installed for `yt-dlp` YouTube page
   downloads; Archive defaults `ARCHIVE_MEDIA_YTDLP_JS_RUNTIMES=node`
 - the transcription API base should point at Voxhelm's `/v1` root if you want oversized archived local audio
@@ -1203,7 +1209,9 @@ Current first-slice behavior:
 - supported YouTube page URLs classify as `video`; adapter hosts are case-insensitive and accept
   the scheme's default port (`http:80`, `https:443`). Userinfo, nondefault ports, trailing dots,
   and suffix lookalikes do not identify an adapter
-- generic metadata extraction still parses OG, Twitter, JSON-LD, and HTML title fields
+- generic metadata extraction still parses OG, Twitter, JSON-LD, and HTML title fields. The HTML title
+  is the first nonblank `<title>` outside embedded SVG; JSON-LD names of organizations, websites and
+  persons are not used as titles, and an address given as author is skipped
 - media references found in a page are only kept when they resolve to an `http`/`https` URL;
   `javascript:`, `data:`, `file:` and other schemes are dropped before they can be stored or linked
 - media hints are normalized before one is chosen, in the usual priority order (OG/Twitter, then
@@ -1785,7 +1793,10 @@ Long recordings must pass: archival, staging and the batch job are sized for mul
   keeps `ARCHIVE_MEDIA_TEMP_RESERVE_BYTES` (2 GiB) free after its files: one limit-sized file for a
   direct audio download (the downloaded file is uploaded to storage directly), two for video
   sources (download plus extracted audio) and YouTube pages (download plus MP3 conversion), and the
-  archived size for staging (the request body is spooled once before it is sent). A failed
+  archived size for staging (the request body is spooled once before it is sent). Converting
+  `.opus` or `.aac` audio for its transcription counts the archived file, its MP3 and the request body, each of the latter
+  two at their limit of 1 GiB, for a short recording too; the conversion runs within
+  `--transcription-timeout`. A failed
   staging request closes any open archived audio reader before releasing the disk lock. A
   lock-close failure is reported separately with a fixed warning when logging is available.
   The original refusal or completed staging result still reaches the caller. Local filesystem
@@ -1799,6 +1810,7 @@ Long recordings must pass: archival, staging and the batch job are sized for mul
   | Direct video | 34 GiB | 66 GiB |
   | YouTube page | 34 GiB | 50 GiB |
   | Staging for Voxhelm | archived size + 2 GiB | archived size + 2 GiB |
+  | Transcribing converted `.opus`/`.aac` | archived size + 4 GiB | archived size + 4 GiB |
 
   One exclusive lock file, `ARCHIVE_MEDIA_TEMP_LOCK_PATH` (default: the database path plus
   `.media-temp-space.lock`, so a service's private `/tmp` cannot split it and deploys keep it),
@@ -2023,17 +2035,25 @@ block elements close an open `<p>`, so later page chrome is not captured. Top-le
 list items whose whole text (nested content included) is under 25 characters are
 dropped as navigation/share noise; paragraphs,
 headings and nested items are kept at any length. Navigation, scripts and the
-existing ignored containers remain excluded.
+existing ignored containers remain excluded. An omitted `</head>` ends at `<body>` or the
+first element that cannot be in a head.
+If a page yields no text this way, it is read again including forms, and then including text
+that stands directly in plain blocks such as `<div>` and table cells; buttons, selects and
+text areas stay excluded. Such text counts only from 200 characters on, because less is
+usually a loading notice or a newsletter form.
 Open text/list container lookup and closure use linear total stack work, including
 omitted and unmatched end tags. At most 4,096 such containers may be open at once;
 excess nesting refuses the whole source with a fixed error, without using partial
-text or metadata. Summary and article-audio stored-text fallbacks still apply.
+text or metadata. If only one of the additional readings (forms, plain blocks) exceeds the
+limit, that reading counts as empty and the page description is kept. Summary and article-audio stored-text fallbacks still apply.
 
 Remote summary/article text sources are fetched by the same guarded subprocess as page
 metadata, with the step's timeout as one total limit. A page that is too slow, breaks off or
 cannot be fetched for any other reason counts as having no page text; the step goes on.
 Sources are limited to 1 MiB before decoding. A missing
-charset defaults to UTF-8; supported text codecs replace malformed byte sequences.
+charset defaults to the one an HTML page declares in a `<meta>` tag within its first 1,024
+bytes (ISO-8859-1 and ASCII read as Windows-1252, as in browsers), else to UTF-8, also when that
+declaration is unusable; supported text codecs replace malformed byte sequences.
 Unknown or non-text charsets are refused with a fixed source error, without exposing
 the charset or response body. Summary generation then uses stored item text and
 article audio uses its existing stored-text fallback; source refusal alone does not

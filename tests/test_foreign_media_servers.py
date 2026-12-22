@@ -17,12 +17,14 @@ import pytest
 
 from archive import media_archival, safe_fetch, summaries, video_page_download
 from archive.media_archival import MediaArchivalError, archive_item_audio
-from archive.metadata import extract_metadata_from_url
+from archive.metadata import extract_metadata_from_html, extract_metadata_from_url
 from archive.models import Item, ItemKind
 from archive.safe_fetch import ascii_url, open_public_url
 from archive.summaries import (
+    MAX_SUMMARY_HTML_DEPTH,
     SummaryGenerationError,
     SummarySource,
+    extract_summary_source_from_html,
     extract_summary_source_from_url,
 )
 from archive.transcriptions import _download_remote_media
@@ -387,3 +389,177 @@ def test_page_that_breaks_off_does_not_fail_the_summary(server, monkeypatch, set
     item = Item.objects.create(original_url=f"{server.url}/cut", title="Titel")
 
     assert summaries.generate_item_summaries(item).short_summary == "Kurz"
+
+
+# --- Titles, authors, character sets and page text of real-world pages ---------------
+
+
+def _page_metadata(head: str, body: str = ""):
+    return extract_metadata_from_html(
+        f"<html><head>{head}</head><body>{body}</body></html>", "https://example.com/a"
+    )
+
+
+def _jsonld(value) -> str:
+    return f'<script type="application/ld+json">{json.dumps(value)}</script>'
+
+
+def test_title_ignores_svg_titles_and_later_title_elements():
+    icons = "<svg><title>Menu</title></svg><p>x</p><svg/><title>Second</title>"
+
+    assert _page_metadata("<title>Mein Artikel</title>", icons).title == "Mein Artikel"
+    assert _page_metadata("<svg><title>Logo</title></svg><title>Titel</title>").title == "Titel"
+    assert _page_metadata("<title> </title><title>Titel</title>").title == "Titel"
+    icon_first = "<svg><title>Logo</title></svg><title>Titel</title>"
+    assert extract_metadata_from_html(icon_first, "https://example.com/a").title == "Titel"
+    drawing = "<svg><svg><title>Icon</title></svg><title>Diagram</title></svg>"
+    assert extract_metadata_from_html(drawing, "https://example.com/a.svg").title == "Diagram"
+
+
+@pytest.mark.parametrize(
+    "entity_type",
+    [
+        "Organization",
+        "NewsMediaOrganization",
+        "https://schema.org/Corporation",
+        "WebSite",
+        ["Person", "Organization"],
+    ],
+)
+def test_jsonld_name_of_site_or_publisher_is_not_the_title(entity_type):
+    entity = {"@type": entity_type, "name": "Beispiel GmbH"}
+    article = {"@type": "Article", "headline": "Aus den Daten"}
+
+    assert _page_metadata("<title>Seite</title>" + _jsonld(entity)).title == "Seite"
+    both = _page_metadata("<title>Seite</title>" + _jsonld({"@graph": [entity, article]}))
+    assert both.title == "Aus den Daten"
+
+
+def test_jsonld_name_of_other_records_stays_the_title():
+    episode = {"@type": "PodcastEpisode", "name": "Folge 12"}
+
+    assert _page_metadata("<title>Seite</title>" + _jsonld(episode)).title == "Folge 12"
+
+
+@pytest.mark.parametrize(
+    "address", ["https://www.facebook.com/beispiel", "//example.com/a", "www.example.com/a"]
+)
+def test_author_skips_profile_addresses(address):
+    meta = f'<meta property="article:author" content="{address}">'
+    records = [
+        {"@type": "Article", "author": address},
+        {"@type": "Article", "author": [address, {"name": "Erika Muster"}]},
+    ]
+
+    assert _page_metadata(meta + _jsonld(records)).author == "Erika Muster"
+    assert _page_metadata(meta).author == ""
+    named = '<meta property="article:author" content="Max Muster">'
+    assert _page_metadata(meta + named).author == "Max Muster"
+
+
+_META_CHARSET = '<meta charset="iso-8859-1">'
+_META_HTTP_EQUIV = '<META http-equiv="Content-Type" content="text/html; charset=windows-1252">'
+
+
+@pytest.mark.parametrize(
+    "header,declaration,encoding",
+    [
+        ("text/html", _META_CHARSET, "cp1252"),
+        ("text/html", _META_HTTP_EQUIV, "cp1252"),
+        ("text/html", "<!-- " + _META_CHARSET + " --><meta charset=utf-8>", "utf-8"),
+        ("text/html", '<meta name="description" content="charset=latin-1">', "utf-8"),
+        # The page declares something it cannot be, or nothing Python can decode.
+        ("text/html", '<meta charset="utf-16">', "utf-8"),
+        ("text/html", '<meta charset="utf8mb4">', "utf-8"),
+        ("text/html", '<meta charset="base64">', "utf-8"),
+        ("text/html", _META_CHARSET, "utf-8-sig"),
+        # The HTTP header wins, and a late declaration is not searched for.
+        ("text/html; charset=utf-8", _META_CHARSET, "utf-8"),
+        ("text/html", " " * 1024 + _META_CHARSET, "utf-8"),
+    ],
+)
+def test_page_charset_comes_from_the_page_when_the_header_has_none(
+    server, header, declaration, encoding
+):
+    page = (
+        f"<html><head>{declaration}<title>„Größe“ und Käse</title></head>"
+        "<body><p>Schöne Grüße aus Köln.</p></body></html>"
+    )
+    server.replies["/alt"] = ({"Content-Type": header}, page.encode(encoding))
+
+    assert extract_metadata_from_url(f"{server.url}/alt").title == "„Größe“ und Käse"
+    source = extract_summary_source_from_url(f"{server.url}/alt")
+    assert source.extracted_text == "Schöne Grüße aus Köln."
+
+
+_SENTENCE = "Ein Satz mit echtem Inhalt, der zum Artikel gehört. "
+_ARTICLE = _SENTENCE * 5
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        f"<html><head><title>A</title><body><p>{_SENTENCE}</p></body></html>",
+        f"<head><noscript><img></noscript><body><p>{_SENTENCE}</p></body>",
+        # Minifiers may omit </head> and <body> together.
+        f"<!doctype html><head><title>A</title><link rel=x><nav>Menu</nav><p>{_SENTENCE}",
+        f"<head><template><div><p>Hidden</p></div></template></head><p>{_SENTENCE}</p>",
+        f"<head><title>A</title><body><nav>Menu</head><p>x</p></nav><p>{_SENTENCE}</p>",
+    ],
+)
+def test_page_text_after_an_omitted_head_end_tag(page):
+    assert extract_summary_source_from_html(page).extracted_text == _SENTENCE.strip()
+
+
+def test_page_text_inside_a_page_wide_form():
+    page = (
+        "<html><head><title>A</title></head><body><form id=aspnetForm><div>Menu</div>"
+        f"<nav>Navigation</nav><p>{_ARTICLE}</p></form></body></html>"
+    )
+
+    assert extract_summary_source_from_html(page).extracted_text == _ARTICLE.strip()
+
+
+def test_page_text_without_paragraph_elements():
+    page = (
+        "<html><head><title>A</title></head><body><nav>Navigation</nav><div><div>"
+        f"{_ARTICLE}<br><br>Noch <b>einer</b>.</div><select><option>Januar</select>"
+        "<button>Senden</button>Ende.</div><script>x()</script></body></html>"
+    )
+
+    text = extract_summary_source_from_html(page).extracted_text
+    assert " ".join(text.split()) == _ARTICLE + "Noch einer. Ende."
+
+
+def test_text_after_a_list_in_a_plain_block_is_kept():
+    page = f"<body><div><ul><li>Menu<li><div>Start</ul>{_ARTICLE}</ul>Ende.</div></body>"
+
+    text = extract_summary_source_from_html(page).extracted_text
+    assert " ".join(text.split()) == f"{_ARTICLE}Ende."
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<div id=root>Loading…</div><noscript>Please enable JavaScript</noscript>",
+        "<form><p>Subscribe to our newsletter</p><button>Go</button></form>",
+        "<div><ul>" + "<li><div><a>Menu entry</a></div>" * 30 + "</ul>Imprint</div>",
+    ],
+)
+def test_page_with_only_a_few_words_outside_paragraphs_has_no_text(body):
+    page = f"<html><head><title>A</title></head><body>{body}</body></html>"
+
+    assert extract_summary_source_from_html(page).extracted_text == ""
+
+
+def test_paragraph_text_never_brings_in_forms_or_plain_blocks():
+    page = f"<body><p>Kurz.</p><form><p>{_ARTICLE}</p></form><div>{_ARTICLE}</div></body>"
+
+    assert extract_summary_source_from_html(page).extracted_text == "Kurz."
+
+
+def test_too_deeply_nested_blocks_keep_the_page_description():
+    page = '<meta name="description" content="Kurz">' + "<div>x" * (MAX_SUMMARY_HTML_DEPTH + 1)
+
+    source = extract_summary_source_from_html(page)
+    assert (source.meta_description, source.extracted_text) == ("Kurz", "")

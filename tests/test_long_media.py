@@ -880,7 +880,9 @@ def test_batch_job_age_limit_grows_with_the_recording_size(settings, age, still_
     )
     _mark_transcript_pending(
         item,
-        TranscriptionPending(BatchTranscriptionJob(job_id="job-1", job_ref="ref-1")),
+        TranscriptionPending(
+            BatchTranscriptionJob(job_id="job-1", job_ref="ref-1"), state="running"
+        ),
         expected=result_state,
     )
     item.refresh_from_db()

@@ -6,15 +6,20 @@ import math
 import mimetypes
 import re
 import uuid
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request
 
 from django.conf import settings
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from archive.api_responses import (
     InvalidAPIJSON,
@@ -29,9 +34,11 @@ from archive.media_archival import (
     MediaArchivalError,
     MediaSizeLimitError,
     _open_direct_media,
+    convert_audio_for_transcription,
     open_archived_audio,
     open_archived_video,
     temp_space_admission,
+    transcription_audio_limit,
 )
 from archive.metadata import REQUEST_HEADERS
 from archive.models import Item
@@ -64,6 +71,9 @@ CONTENT_TYPE_SUFFIXES = {
     "video/mp4": ".mp4",
     "video/webm": ".webm",
 }
+# Archived formats that transcription APIs refuse; they are sent as MP3.
+CONVERTED_SUFFIXES = (".aac", ".opus")
+CONVERTED_CONTENT_TYPES = frozenset({"audio/aac", "audio/opus"})
 
 
 class TranscriptionGenerationError(RuntimeError):
@@ -76,11 +86,21 @@ class TranscriptionJobFailed(TranscriptionGenerationError):
 
 
 class TranscriptionPending(Exception):  # noqa: N818 - a state signal, not an error
-    """A Voxhelm batch job is still running; poll it again on a later pass."""
+    """A Voxhelm batch job is waiting or running; poll it again on a later pass."""
 
-    def __init__(self, job: BatchTranscriptionJob, *, poll_error: str = "") -> None:
+    def __init__(
+        self,
+        job: BatchTranscriptionJob,
+        *,
+        state: str = "",
+        started_at: datetime | None = None,
+        poll_error: str = "",
+    ) -> None:
         super().__init__(f"Batch transcription job {job.job_id} is still running")
         self.job = job
+        # As reported by this pass: "queued" or "running", or empty if unknown.
+        self.state = state
+        self.started_at = started_at
         # Set when this pass could not read the job's status or result evidence.
         self.poll_error = poll_error
 
@@ -110,6 +130,8 @@ class TranscriptionSource:
     location: str
     content_type: str = ""
     size_bytes: int = 0
+    # Set for a temporary MP3: the archived audio, which still identifies the job.
+    converted_from: TranscriptionSource | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +142,7 @@ class BatchTranscriptionJobUpdate:
     error_message: str = ""
     json_artifact_path: str = ""
     media_duration_seconds: float | None = None
+    started_at: datetime | None = None
 
     @property
     def is_complete(self) -> bool:
@@ -164,6 +187,15 @@ def generate_item_transcript(
     ):
         return _poll_stored_batch_transcription_job(job=batch_job, deadline=deadline)
 
+    if not _needs_conversion(source):
+        return _transcribe_source(item=item, source=source, started=started, deadline=deadline)
+    with _converted_archived_audio(item=item, source=source, deadline=deadline) as converted:
+        return _transcribe_source(item=item, source=converted, started=started, deadline=deadline)
+
+
+def _transcribe_source(
+    *, item: Item, source: TranscriptionSource, started: float, deadline: float
+) -> str:
     prompt = _build_transcription_prompt(item=item)
     if source.kind == "archived_audio" and source.size_bytes > MAX_TRANSCRIPTION_BYTES:
         deadline = max(deadline, started + staging_allowance_seconds(source.size_bytes))
@@ -201,6 +233,90 @@ def generate_item_transcript(
         raise TranscriptionGenerationError("Transcription response was empty")
     _remaining(deadline)
     return transcript
+
+
+def _needs_conversion(source: TranscriptionSource) -> bool:
+    content_type = source.content_type.lower()
+    return (
+        source.kind == "archived_audio"
+        and not _detect_suffix(url=source.location, content_type=content_type)
+        and (
+            source.location.lower().endswith(CONVERTED_SUFFIXES)
+            or content_type in CONVERTED_CONTENT_TYPES
+        )
+    )
+
+
+@contextmanager
+def _converted_archived_audio(*, item: Item, source: TranscriptionSource, deadline: float):
+    """Yield a temporary MP3 of the archived audio as the source to transcribe."""
+    if not 0 < source.size_bytes <= settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES:
+        raise _conversion_error("archived length is unknown or exceeds the limit")
+    with ExitStack() as resources:
+        try:
+            # The archived file, its MP3 and the spooled request body of a staged upload.
+            resources.enter_context(
+                temp_space_admission(
+                    source.size_bytes + 2 * transcription_audio_limit(),
+                    purpose="Audio conversion",
+                    timeout=_remaining(deadline),
+                )
+            )
+            directory = Path(
+                resources.enter_context(TemporaryDirectory(prefix="archive-transcription-"))
+            )
+            original, converted = directory / "original", directory / "source.mp3"
+            _copy_archived_audio(item=item, source=source, path=original, deadline=deadline)
+            convert_audio_for_transcription(
+                source_path=original, output_path=converted, timeout=_remaining(deadline)
+            )
+            size_bytes = converted.stat().st_size
+            original.unlink()
+        except MediaArchivalError as exc:
+            raise _conversion_error(str(exc)) from None
+        except OSError as exc:
+            raise _conversion_error(safe_api_error(exc)) from None
+        except TranscriptionGenerationError as exc:
+            exc.api_called = False
+            raise
+        if not size_bytes:
+            raise _conversion_error("empty output")
+        yield TranscriptionSource(
+            kind="archived_audio",
+            location=str(converted),
+            content_type="audio/mpeg",
+            size_bytes=size_bytes,
+            converted_from=source,
+        )
+
+
+def _conversion_error(detail: str) -> TranscriptionGenerationError:
+    error = TranscriptionGenerationError(f"Audio conversion for transcription failed: {detail}")
+    error.api_called = False
+    return error
+
+
+def _copy_archived_audio(
+    *, item: Item, source: TranscriptionSource, path: Path, deadline: float
+) -> None:
+    copied = 0
+    with closing(open_archived_audio(item)) as archived, path.open("wb") as output:
+        while copied <= source.size_bytes:
+            _remaining(deadline)
+            # At most one extra byte, to detect a replaced or growing object.
+            chunk = archived.read(min(1024 * 1024, source.size_bytes - copied + 1))
+            if not chunk:
+                break
+            output.write(chunk)
+            copied += len(chunk)
+    if copied != source.size_bytes:
+        raise TranscriptionGenerationError("Archived audio length mismatch")
+
+
+def _open_transcription_audio(item: Item, source: TranscriptionSource):
+    if source.converted_from is not None:
+        return Path(source.location).open("rb")
+    return open_archived_audio(item)
 
 
 def staging_allowance_seconds(size_bytes: int) -> int:
@@ -341,7 +457,6 @@ def _safe_download_failure(exc: MediaArchivalError) -> str:
 def _read_archived_media(
     item: Item, source: TranscriptionSource, *, deadline: float | None = None
 ) -> DownloadedMedia:
-    opener = open_archived_audio if source.kind == "archived_audio" else open_archived_video
     source_label = "audio" if source.kind == "archived_audio" else "video"
     content_type = source.content_type.lower()
     suffix = _detect_suffix(url=source.location, content_type=content_type)
@@ -357,7 +472,11 @@ def _read_archived_media(
         raise _oversized_archived_video_not_supported()
 
     try:
-        with closing(opener(item)) as media_file:
+        with closing(
+            _open_transcription_audio(item, source)
+            if source.kind == "archived_audio"
+            else open_archived_video(item)
+        ) as media_file:
             if source.size_bytes > 0:
                 # Raw storage readers may return short chunks before EOF.
                 # Keep the existing cap that routes oversized audio to staging.
@@ -422,7 +541,7 @@ def _request_staged_archived_audio_transcription(
         job_ref=_transcription_job_task_ref(item=item, source=source),
     )
     if update.is_pending:
-        raise TranscriptionPending(job)
+        raise TranscriptionPending(job, state=update.state, started_at=update.started_at)
     try:
         return _finish_batch_transcription_job(update=update, deadline=deadline)
     except TranscriptionJobFailed:
@@ -438,7 +557,7 @@ def _poll_stored_batch_transcription_job(*, job: BatchTranscriptionJob, deadline
             job_id=job.job_id, timeout=_remaining(deadline), deadline=deadline
         )
         if update.is_pending:
-            raise TranscriptionPending(job)
+            raise TranscriptionPending(job, state=update.state, started_at=update.started_at)
         transcript = _normalize_transcript(
             _finish_batch_transcription_job(update=update, deadline=deadline)
         )
@@ -608,16 +727,18 @@ def _stage_archived_audio_upload(
     # The request body is spooled to one temporary file before it is sent; hold
     # the temporary-space admission until that file is gone.
     with ExitStack() as admission:
-        try:
-            admission.enter_context(
-                temp_space_admission(
-                    source.size_bytes,
-                    purpose="Archived audio staging",
-                    timeout=_remaining(deadline),
+        # Converted audio is sent under the admission of its conversion.
+        if source.converted_from is None:
+            try:
+                admission.enter_context(
+                    temp_space_admission(
+                        source.size_bytes,
+                        purpose="Archived audio staging",
+                        timeout=_remaining(deadline),
+                    )
                 )
-            )
-        except MediaArchivalError as exc:
-            raise TranscriptionGenerationError(str(exc)) from None
+            except MediaArchivalError as exc:
+                raise TranscriptionGenerationError(str(exc)) from None
         return _send_staged_upload(
             item=item, source=source, suffix=suffix, timeout=_remaining(deadline), deadline=deadline
         )
@@ -634,7 +755,7 @@ def _send_staged_upload(
         field_name="file",
         filename=filename,
         content_type=content_type,
-        file_opener=lambda: open_archived_audio(item),
+        file_opener=lambda: _open_transcription_audio(item, source),
         expected_size=source.size_bytes,
         deadline=deadline,
     )
@@ -794,7 +915,17 @@ def _parse_batch_transcription_job_update(
             error_message="Batch transcription job failed",
         )
 
-    return BatchTranscriptionJobUpdate(job_id=job_id, state=state)
+    return BatchTranscriptionJobUpdate(
+        job_id=job_id, state=state, started_at=_aware_datetime(payload.get("started_at"))
+    )
+
+
+def _aware_datetime(value: object) -> datetime | None:
+    try:
+        parsed = parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return parsed if parsed is not None and timezone.is_aware(parsed) else None
 
 
 def _multipart_prefix(*, boundary: str, field_name: str, filename: str, content_type: str) -> bytes:
@@ -890,6 +1021,7 @@ def _transcription_source_filename(*, source: TranscriptionSource, default_suffi
 
 
 def _transcription_job_task_ref(*, item: Item, source: TranscriptionSource) -> str:
+    source = source.converted_from or source
     source_fingerprint = hashlib.sha256(
         "|".join(
             (

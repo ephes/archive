@@ -698,7 +698,34 @@ def _find_downloaded_audio(temp_dir: Path) -> tuple[Path, os.stat_result] | None
     return None
 
 
-def _extract_audio_with_ffmpeg(*, source_path: Path, output_path: Path, timeout: float) -> None:
+def convert_audio_for_transcription(
+    *, source_path: Path, output_path: Path, timeout: float
+) -> None:
+    """Write a compact mono MP3; speech recognition needs no more."""
+    _extract_audio_with_ffmpeg(
+        source_path=source_path,
+        output_path=output_path,
+        timeout=timeout,
+        quality=("-ac", "1", "-b:a", "64k"),
+        max_bytes=transcription_audio_limit(),
+    )
+
+
+def transcription_audio_limit() -> int:
+    """Byte limit of a converted file: 1 GiB, about 37 hours."""
+    return min(settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES, 1024**3)
+
+
+def _extract_audio_with_ffmpeg(
+    *,
+    source_path: Path,
+    output_path: Path,
+    timeout: float,
+    quality: tuple[str, ...] = ("-q:a", "2"),
+    max_bytes: int | None = None,
+) -> None:
+    if max_bytes is None:
+        max_bytes = settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES
     command = [
         settings.ARCHIVE_MEDIA_EXTRACTION_FFMPEG_BIN,
         "-nostdin",
@@ -708,10 +735,9 @@ def _extract_audio_with_ffmpeg(*, source_path: Path, output_path: Path, timeout:
         "-vn",
         "-acodec",
         "libmp3lame",
-        "-q:a",
-        "2",
+        *quality,
         "-fs",
-        str(settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES),
+        str(max_bytes),
         str(output_path),
     ]
     try:
@@ -719,7 +745,7 @@ def _extract_audio_with_ffmpeg(*, source_path: Path, output_path: Path, timeout:
             command,
             timeout=timeout,
             output_path=output_path,
-            max_output_bytes=settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES,
+            max_output_bytes=max_bytes,
         )
     except FileNotFoundError:
         raise MediaArchivalError(

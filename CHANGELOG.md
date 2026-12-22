@@ -37,6 +37,17 @@
   redirects to an unnamed one without a specific type.
 - Limit the page fetch for summaries and article audio to one total timeout, and summarize without
   page text when the page breaks off; this used to fail the whole summary.
+- Read page titles, authors and text more reliably: ignore the titles of embedded SVG icons, the
+  JSON-LD names of organizations, sites and persons, and profile addresses given as author; use the
+  character set a page declares itself when the HTTP header names none (umlauts used to be
+  destroyed). Stored titles do not change.
+- Find the page text when `</head>` is omitted, when the whole page sits in one form, and when the
+  text stands in plain blocks without paragraphs; the summary and article audio used to miss it.
+- Keep a transcription job that waits in Voxhelm's queue for up to 24 hours (previously 2 hours
+  including the wait, after which the finished transcript was never fetched). A running job keeps
+  its limit, now counted from its start.
+- Transcribe archived `.opus` and `.aac` audio by sending it as MP3; it used to fail on every
+  attempt.
 - Save admin edits while a transcript or article-audio job is running; the next status request
   time no longer counts as a change to the item.
 

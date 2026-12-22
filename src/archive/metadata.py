@@ -35,6 +35,7 @@ MAX_JSONLD_DEPTH = 32
 MAX_JSONLD_NODES = 10000
 _METADATA_CHUNK_SIZE = 8192
 _AUDIO_META_PROPERTIES = ("og:audio", "og:audio:url")
+_AUTHOR_META_PROPERTIES = ("author", "article:author", "og:article:author")
 _OTHER_MEDIA_META_PROPERTIES = (
     "twitter:player:stream",
     "og:video",
@@ -141,6 +142,10 @@ class _MetadataHTMLParser(HTMLParser):
         self._seen_media_candidates: set[ExtractedMediaCandidate] = set()
         self.saw_article_tag: bool = False
         self._in_title = False
+        # Titles inside SVG name icons, except that of a page that is itself an SVG.
+        self.svg_title_parts: list[str] = []
+        self._is_svg_document: bool | None = None
+        self._svg_depth = 0
         self._in_jsonld = False
         self._jsonld_parts: list[str] = []
         self._in_inline_script = False
@@ -161,8 +166,19 @@ class _MetadataHTMLParser(HTMLParser):
             for key, value in attrs
             if key is not None and value is not None and value != ""
         }
+        if self._is_svg_document is None:
+            self._is_svg_document = tag == "svg"
+        if tag == "svg":
+            self._svg_depth += 1
+            return
+
         if tag == "title":
-            self._in_title = True
+            # Only the first nonblank title counts.
+            if self._svg_depth:
+                is_own_title = self._is_svg_document and self._svg_depth == 1
+                self._in_title = is_own_title and not self.svg_title_parts
+            else:
+                self._in_title = not self.title_parts
             return
 
         if tag == "meta":
@@ -177,7 +193,7 @@ class _MetadataHTMLParser(HTMLParser):
             for key in keys:
                 if key in self.media_meta:
                     self.media_meta[key].append(content)
-                else:
+                elif key not in _AUTHOR_META_PROPERTIES or not _is_address(content):
                     self.meta.setdefault(key, content)
             return
 
@@ -226,6 +242,9 @@ class _MetadataHTMLParser(HTMLParser):
         if tag == "head":
             self.head_closed = True
             return
+        if tag == "svg":
+            self._svg_depth = max(0, self._svg_depth - 1)
+            return
         if tag == "title":
             self._in_title = False
             return
@@ -257,8 +276,8 @@ class _MetadataHTMLParser(HTMLParser):
             self._inline_script_parts = []
 
     def handle_data(self, data: str) -> None:
-        if self._in_title:
-            self.title_parts.append(data)
+        if self._in_title and data.strip():
+            (self.svg_title_parts if self._svg_depth else self.title_parts).append(data)
         if self._in_jsonld:
             self._jsonld_parts.append(data)
         if self._in_inline_script:
@@ -359,7 +378,7 @@ def extract_metadata_from_url(url: str, timeout: int = 15) -> ExtractedMetadata:
             content_type = response.headers.get_content_type()
             if not supports_metadata_content_type(content_type):
                 raise MetadataExtractionError(f"Unsupported content type: {content_type}")
-            charset = response.headers.get_content_charset() or "utf-8"
+            charset = response.headers.get_content_charset() or ""
             parser = _stream_head_from_response(response, charset, MAX_METADATA_BYTES)
             # After redirects, relative links and the site name belong to the final page.
             base_url = response.url
@@ -383,6 +402,7 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     An incremental codec decoder is used so that multibyte characters (e.g. UTF-8
     sequences for non-ASCII titles) that happen to be split across two ``read()``
     calls are assembled correctly rather than replaced with substitution characters.
+    Without a ``charset`` from the HTTP header, the page's own declaration counts.
 
     Using the HTML parser to detect ``</head>`` (rather than a raw byte search)
     means a literal ``</head>`` string inside ``<script>`` content does not trigger
@@ -393,7 +413,7 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     structural ``</head>`` is seen, preserving the hard size cap for pages whose
     head section is not reachable within the limit.
     """
-    decoder = _FallbackIncrementalDecoder(charset)
+    decoder = _FallbackIncrementalDecoder(charset or "utf-8")
     parser = _MetadataHTMLParser()
     total = 0
 
@@ -402,6 +422,8 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
         chunk = response.read(to_read)
         if not chunk:
             break
+        if not total and not charset:
+            decoder = _FallbackIncrementalDecoder(declared_page_charset(chunk))
         total += len(chunk)
         parser.feed(decoder.decode(chunk))
     else:
@@ -419,6 +441,49 @@ def _stream_head_from_response(response, charset: str, max_bytes: int) -> _Metad
     parser.feed(decoder.decode(b"", final=True))
     parser.close()
     return parser
+
+
+class _CharsetDeclarationParser(HTMLParser):
+    """Finds the first ``<meta charset>`` or ``<meta http-equiv="Content-Type">``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.charset = ""
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag != "meta" or self.charset:
+            return
+        values = {key: value or "" for key, value in reversed(attrs)}
+        charset = values.get("charset", "")
+        if not charset and values.get("http-equiv", "").strip().lower() == "content-type":
+            header = Message()
+            header["Content-Type"] = values.get("content", "")
+            charset = header.get_content_charset() or ""
+        self.charset = charset.strip().lower()
+
+
+_CHARSET_DECLARATION_BYTES = 1024
+
+
+def declared_page_charset(payload: bytes) -> str:
+    """The charset an HTML page declares in its first 1024 bytes, else ``utf-8``.
+
+    For pages whose HTTP header names none. A declaration that cannot be true (UTF-16
+    in a readable ASCII tag) or that Python cannot decode counts as missing.
+    """
+    if payload.startswith(codecs.BOM_UTF8):
+        return "utf-8"
+    parser = _CharsetDeclarationParser()
+    parser.feed(payload[:_CHARSET_DECLARATION_BYTES].decode("latin-1"))
+    try:
+        b"a".decode(parser.charset)
+        name = codecs.lookup(parser.charset).name
+    except (LookupError, ValueError):
+        return "utf-8"
+    if name in {"iso8859-1", "ascii"}:
+        # As in browsers: such pages use the Windows characters (quotes, dashes).
+        return "cp1252"
+    return "utf-8" if name.startswith(("utf-16", "utf-32")) else name
 
 
 class _FallbackIncrementalDecoder:
@@ -475,7 +540,7 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
         meta.get("og:title"),
         meta.get("twitter:title"),
         jsonld_metadata.title,
-        " ".join(part.strip() for part in parser.title_parts).strip(),
+        " ".join(part.strip() for part in parser.title_parts or parser.svg_title_parts),
     )
     source = _first_nonempty(
         meta.get("og:site_name"),
@@ -485,9 +550,7 @@ def _build_metadata_from_parser(parser: _MetadataHTMLParser, base_url: str) -> E
         source_from_host,
     )
     author = _first_nonempty(
-        meta.get("author"),
-        meta.get("article:author"),
-        meta.get("og:article:author"),
+        *(meta.get(key) for key in _AUTHOR_META_PROPERTIES),
         jsonld_metadata.author,
     )
     original_published_at = _first_parsed_datetime(
@@ -617,20 +680,31 @@ def _admit_jsonld_blob(blob: str, remaining_nodes: int) -> tuple[list[dict], int
     return records, remaining_nodes - visited
 
 
+# Records about the site, its publisher or an author; their name is not a page title.
+_JSONLD_ENTITY_TYPES = ("organization", "corporation", "localbusiness", "website", "person")
+
+
+def _is_jsonld_entity(value) -> bool:
+    types = value if isinstance(value, list) else [value]
+    return any(str(item).lower().endswith(_JSONLD_ENTITY_TYPES) for item in types if item)
+
+
 def _extract_from_jsonld_record(record: dict, base_url: str) -> ExtractedMetadata:
-    title = _first_nonempty(
-        _string_value(record.get("headline")),
-        _string_value(record.get("name")),
-        _string_value(record.get("title")),
-    )
+    title = ""
+    if not _is_jsonld_entity(record.get("@type")):
+        title = _first_nonempty(
+            _string_value(record.get("headline")),
+            _string_value(record.get("name")),
+            _string_value(record.get("title")),
+        )
     source = _first_nonempty(
         _entity_name(record.get("publisher")),
         _entity_name(record.get("provider")),
         _entity_name(record.get("isPartOf")),
     )
     author = _first_nonempty(
-        _entity_name(record.get("author")),
-        _entity_name(record.get("creator")),
+        _author_name(record.get("author")),
+        _author_name(record.get("creator")),
     )
     record_url = _jsonld_media_hint(record.get("url"), base_url=base_url)
     original_published_at = _first_parsed_datetime(
@@ -681,6 +755,18 @@ def _kind_hint_from_og_type(value: str) -> str:
     if lowered.startswith("music") or lowered.startswith("audio"):
         return "podcast_episode"
     return ""
+
+
+def _author_name(value) -> str:
+    if isinstance(value, list):
+        return _first_nonempty(*(_author_name(item) for item in value))
+    name = _entity_name(value)
+    return "" if _is_address(name) else name
+
+
+def _is_address(value: str) -> bool:
+    """Whether an author value is the address of a profile page instead of a name."""
+    return bool(re.match(r"\s*(?:(?:https?:)?//|www\.)", value, re.IGNORECASE))
 
 
 def _entity_name(value) -> str:

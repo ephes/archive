@@ -22,6 +22,7 @@ from archive.metadata import (
     MetadataExtractionError,
     UnsupportedPageTypeError,
     _open_metadata_url,
+    declared_page_charset,
 )
 from archive.models import Item
 from archive.upstream_http import open_authenticated_url as urlopen
@@ -37,6 +38,9 @@ MAX_SUMMARY_REQUEST_BYTES = 64 * 1024
 
 MAX_SUMMARY_SOURCE_BYTES = 1024 * 1024
 MAX_SUMMARY_HTML_DEPTH = 4096
+# Text found only in forms or plain blocks is article text from this length on; less is
+# usually a loading notice, a login or a newsletter form.
+MIN_FALLBACK_SOURCE_CHARS = 200
 MAX_SUMMARY_INPUT_CHARS = 12_000
 MAX_ARTICLE_AUDIO_SOURCE_CHARS = 100_000
 MAX_TRANSCRIPT_INPUT_CHARS = 8_000
@@ -110,9 +114,22 @@ class _SummaryHTMLParser(HTMLParser):
     }
     # Short top-level list items are usually navigation, share or tag-list noise.
     _MIN_TOP_LEVEL_LIST_ITEM_CHARS = 25
+    # Any other element ends a <head> whose end tag is omitted (HTML5 parsing rules).
+    _HEAD_TAGS = {
+        "base", "link", "meta", "noscript", "script", "style", "template", "title",
+    }
+    # Plain blocks that hold the text of pages without paragraph elements.
+    _BLOCK_TAGS = {"article", "body", "dd", "div", "main", "section", "td", "th"}
+    _CONTROL_TAGS = {"button", "select", "textarea"}
 
-    def __init__(self) -> None:
+    def __init__(self, *, read_forms: bool = False, read_blocks: bool = False) -> None:
         super().__init__()
+        self._ignored_tags = self._IGNORED_TAGS
+        if read_forms:
+            self._ignored_tags = (self._IGNORED_TAGS - {"form"}) | self._CONTROL_TAGS
+        self._layout_tags = self._BLOCK_TAGS if read_blocks else set()
+        self._text_tags = self._TEXT_TAGS | self._layout_tags
+        self._head_open = False
         self.meta_description = ""
         self.text_chunks: list[str] = []
         self._ignored_depth = 0
@@ -122,12 +139,22 @@ class _SummaryHTMLParser(HTMLParser):
         # work. Each opened container is appended and removed exactly once.
         self._open_positions: dict[str, list[int]] = {}
         self._current_parts: list[str] = []
+        # Position of the outermost open container that is not mere page layout. Lists
+        # are top-level without one, also inside plain blocks.
+        self._content_start: int | None = None
         # Index of the first chunk emitted by the open top-level <li>, if any.
         self._top_level_item_start: int | None = None
 
     def handle_starttag(self, tag: str, attrs) -> None:
         lowered = tag.lower()
-        if lowered in self._IGNORED_TAGS:
+        if self._head_open and (
+            lowered == "body" or (self._ignored_depth == 1 and lowered not in self._HEAD_TAGS)
+        ):
+            self._head_open = False
+            self._ignored_depth = 0
+        if lowered in self._ignored_tags or (lowered == "template" and self._head_open):
+            if lowered == "head":
+                self._head_open = True
             self._ignored_depth += 1
             return
 
@@ -152,12 +179,12 @@ class _SummaryHTMLParser(HTMLParser):
             self._close_through("p")
         if lowered == "li":
             self._close_through("li", boundary=self._LIST_TAGS)
-        if lowered in self._TEXT_TAGS:
+        if lowered in self._text_tags:
             self._flush_text()
-            if lowered == "li" and not self._text_containers:
+            if lowered == "li" and self._content_start is None:
                 self._top_level_item_start = len(self.text_chunks)
             self._open_container(lowered)
-        elif lowered in self._LIST_TAGS and self._text_containers:
+        elif lowered in self._LIST_TAGS and self._content_start is not None:
             self._flush_text()
             self._open_container(lowered)
         elif self._text_containers and lowered not in self._INLINE_TAGS:
@@ -165,7 +192,14 @@ class _SummaryHTMLParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         lowered = tag.lower()
-        if lowered in self._IGNORED_TAGS and self._ignored_depth > 0:
+        if lowered == "head":
+            if self._head_open:
+                self._head_open = False
+                self._ignored_depth = 0
+            return
+        if self._ignored_depth > 0 and (
+            lowered in self._ignored_tags or (lowered == "template" and self._head_open)
+        ):
             self._ignored_depth -= 1
             return
         if self._ignored_depth > 0:
@@ -174,9 +208,9 @@ class _SummaryHTMLParser(HTMLParser):
         if lowered in self._LIST_TAGS:
             if lowered in self._open_positions:
                 self._close_through(lowered)
-            else:
+            elif self._content_start is not None:
                 # A list opened outside any container closes every item still open in it.
-                self._close_through_all()
+                self._close_containers_from(self._content_start)
         elif lowered in self._open_positions:
             # Also tolerate omitted inner closing tags without retaining a stale container.
             self._close_through(lowered)
@@ -193,6 +227,8 @@ class _SummaryHTMLParser(HTMLParser):
     def _open_container(self, tag: str) -> None:
         if len(self._text_containers) >= MAX_SUMMARY_HTML_DEPTH:
             raise SummaryGenerationError("Summary source HTML exceeded container depth limit")
+        if self._content_start is None and tag not in self._layout_tags:
+            self._content_start = len(self._text_containers)
         self._open_positions.setdefault(tag, []).append(len(self._text_containers))
         self._text_containers.append(tag)
 
@@ -217,6 +253,8 @@ class _SummaryHTMLParser(HTMLParser):
             positions.pop()
             if not positions:
                 del self._open_positions[tag]
+        if self._content_start is not None and self._content_start >= index:
+            self._content_start = None
         self._finish_top_level_item()
 
     def _close_through_all(self) -> None:
@@ -226,7 +264,7 @@ class _SummaryHTMLParser(HTMLParser):
     def _finish_top_level_item(self) -> None:
         """Drop a closed top-level <li> whose whole text, nested parts included, is short."""
         start = self._top_level_item_start
-        if start is None or self._text_containers:
+        if start is None or self._content_start is not None:
             return
         self._top_level_item_start = None
         item_text = " ".join(self.text_chunks[start:])
@@ -291,7 +329,7 @@ def extract_summary_source_from_url(
             request, timeout=timeout, max_bytes=limit, plain_text=True
         ) as response:
             content_type = response.headers.get_content_type()
-            charset = response.headers.get_content_charset() or "utf-8"
+            charset = response.headers.get_content_charset() or ""
             payload = response.read(limit)
     except UnsupportedPageTypeError:
         # Media and other binary bodies carry no summary text and are not downloaded.
@@ -308,13 +346,16 @@ def extract_summary_source_from_url(
             raise SummaryGenerationError("Summary source exceeded 1 MiB limit")
         payload = payload[:MAX_SUMMARY_SOURCE_BYTES]
 
+    plain_text = content_type.startswith("text/plain")
+    if not charset:
+        charset = "utf-8" if plain_text else declared_page_charset(payload)
     try:
         # bytes.decode admits text codecs only; remote codec names must never
         # escape the source error boundary or appear in stored diagnostics.
         text = payload.decode(charset, errors="replace")
     except (LookupError, ValueError):
         raise SummaryGenerationError("Summary source charset is unsupported or invalid") from None
-    if content_type.startswith("text/plain"):
+    if plain_text:
         return SummarySource(extracted_text=_truncate_text(text, max_chars=max_chars))
     return extract_summary_source_from_html(text, max_chars=max_chars)
 
@@ -327,11 +368,32 @@ def extract_summary_source_from_html(
     parser = _SummaryHTMLParser()
     parser.feed(html)
     parser.close()
-    combined = _truncate_text("\n\n".join(parser.text_chunks), max_chars=max_chars)
+    text = "\n\n".join(parser.text_chunks)
+    if not text:
+        text = _fallback_page_text(html)
     return SummarySource(
         meta_description=parser.meta_description,
-        extracted_text=combined,
+        extracted_text=_truncate_text(text, max_chars=max_chars),
     )
+
+
+def _fallback_page_text(html: str) -> str:
+    """Text of a page without any paragraph outside a form, or ``""``.
+
+    Older sites wrap the whole page in one form; others write text straight into
+    plain blocks. The narrower reading comes first, since blocks also hold menus.
+    """
+    for read_blocks in (False, True):
+        parser = _SummaryHTMLParser(read_forms=True, read_blocks=read_blocks)
+        try:
+            parser.feed(html)
+            parser.close()
+        except SummaryGenerationError:
+            continue
+        text = "\n\n".join(parser.text_chunks)
+        if len(text) >= MIN_FALLBACK_SOURCE_CHARS:
+            return text
+    return ""
 
 
 def _build_summary_prompt(item: Item, source: SummarySource) -> str:

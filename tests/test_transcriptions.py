@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from django.core.files.base import ContentFile
@@ -831,18 +834,20 @@ class _FakeVoxhelm:
         self.state = "queued"
         self.submitted_state = "queued"
         self.poll_error: Exception | None = None
+        self.started_at: str | None = None
         self.segments = _segments((0, 3000))
         self.artifact: dict[str, object] = {"text": "Async batch transcript"}
         self.artifact_error: Exception | None = None
         self.result_metadata: dict[str, object] = {}
         self.jobs = 0
+        self.on_upload = lambda request: b"".join(request.data)
 
     def __call__(self, request, timeout, **kwargs):
         url = request.full_url
         self.requested.append(url)
         payload: object
         if url == f"{self.BASE}/uploads":
-            b"".join(request.data)
+            self.on_upload(request)
             payload = {"id": "upload-123"}
         elif url == f"{self.BASE}/jobs":
             self.jobs += 1
@@ -862,7 +867,11 @@ class _FakeVoxhelm:
         )
 
     def job_payload(self, job_id: str, state: str) -> dict[str, object]:
-        payload: dict[str, object] = {"id": job_id, "state": state}
+        payload: dict[str, object] = {
+            "id": job_id,
+            "state": state,
+            "started_at": self.started_at,
+        }
         if state == "succeeded":
             payload["result"] = {
                 "text": " Async   batch transcript ",
@@ -870,6 +879,14 @@ class _FakeVoxhelm:
                 "artifacts": {"json": f"/v1/jobs/{job_id}/artifacts/transcript.json"},
             }
         return payload
+
+    def set_started(self, hours_ago: float | None) -> None:
+        from django.utils import timezone
+
+        self.started_at = None
+        if hours_ago is not None:
+            started = timezone.now() - timezone.timedelta(hours=hours_ago)
+            self.started_at = started.isoformat().replace("+00:00", "Z")
 
     def uploads(self) -> int:
         return self.requested.count(f"{self.BASE}/uploads")
@@ -1146,25 +1163,43 @@ def test_unreadable_job_status_keeps_the_job_and_polls_again(voxhelm) -> None:
     assert voxhelm.uploads() == 1
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("poll_error", [False, True])
-def test_batch_job_older_than_the_maximum_age_fails(voxhelm, poll_error) -> None:
-    from urllib.error import URLError
-
+def _batch_item_submitted(voxhelm, hours_ago: float) -> Item:
     from django.utils import timezone
 
-    from archive.models import EnrichmentStatus
     from archive.services import enrich_item_transcript
 
     item = _claimed_batch_item()
     assert enrich_item_transcript(item=item) is True
     Item.objects.filter(pk=item.pk).update(
-        transcript_job_submitted_at=timezone.now() - timezone.timedelta(hours=2, seconds=1),
+        transcript_job_submitted_at=timezone.now() - timezone.timedelta(hours=hours_ago),
         transcript_poll_at=timezone.now(),
     )
     item.refresh_from_db()
-    voxhelm.state = "running"
-    if poll_error:
+    return item
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "state,started_hours_ago,submitted_hours_ago,limit",
+    [
+        ("running", None, 2.01, 7200),
+        ("running", 2.01, 5, 7200),
+        ("queued", None, 24.01, 86400),
+        ("unreadable", None, 24.01, 86400),
+    ],
+)
+def test_batch_job_older_than_its_maximum_age_fails(
+    voxhelm, state, started_hours_ago, submitted_hours_ago, limit
+) -> None:
+    from urllib.error import URLError
+
+    from archive.models import EnrichmentStatus
+    from archive.services import enrich_item_transcript
+
+    item = _batch_item_submitted(voxhelm, submitted_hours_ago)
+    voxhelm.state = state
+    voxhelm.set_started(started_hours_ago)
+    if state == "unreadable":
         voxhelm.poll_error = URLError("connection refused")
 
     assert enrich_item_transcript(item=item) is False
@@ -1172,12 +1207,56 @@ def test_batch_job_older_than_the_maximum_age_fails(voxhelm, poll_error) -> None
     item.refresh_from_db()
     assert item.transcript_status == EnrichmentStatus.FAILED
     assert item.transcript_error.startswith(
-        "Batch transcription job job-1 did not finish within 7200 s"
+        f"Batch transcription job job-1 did not finish within {limit} s"
     )
-    assert ("last status request" in item.transcript_error) is poll_error
+    assert ("last status request" in item.transcript_error) is (state == "unreadable")
     assert item.transcript_job_id == ""
     assert item.transcript_job_submitted_at is None
     assert voxhelm.uploads() == 1
+
+
+@pytest.mark.django_db
+def test_batch_job_waiting_in_the_queue_is_kept_until_it_has_run(voxhelm) -> None:
+    from urllib.error import URLError
+
+    from archive.models import EnrichmentStatus
+    from archive.services import enrich_item_transcript
+
+    item = _batch_item_submitted(voxhelm, hours_ago=9)
+    voxhelm.state = "queued"
+    assert enrich_item_transcript(item=item) is True
+
+    # Voxhelm restarts while the job still waits.
+    _make_poll_due(item)
+    voxhelm.poll_error = URLError("connection refused")
+    assert enrich_item_transcript(item=item) is False
+    voxhelm.poll_error = None
+
+    # The time in the queue does not count once the job runs.
+    _make_poll_due(item)
+    voxhelm.state = "running"
+    voxhelm.set_started(1)
+    assert enrich_item_transcript(item=item) is True
+    item.refresh_from_db()
+    assert item.transcript_status == EnrichmentStatus.PENDING
+    assert item.transcript_job_id == "job-1"
+
+    _make_poll_due(item)
+    voxhelm.state = "succeeded"
+    assert enrich_item_transcript(item=item) is True
+    item.refresh_from_db()
+    assert item.transcript == "Async batch transcript"
+    assert voxhelm.uploads() == 1
+
+
+@pytest.mark.parametrize("started_at", [None, "", 5, "soon", "2026-02-31T00:00:00Z", "2026-02-01"])
+def test_unusable_batch_job_start_time_is_ignored(started_at) -> None:
+    from archive.transcriptions import _parse_batch_transcription_job_update
+
+    update = _parse_batch_transcription_job_update(
+        {"id": "job-1", "state": "running", "started_at": started_at}
+    )
+    assert update.started_at is None
 
 
 @pytest.mark.django_db
@@ -1314,6 +1393,7 @@ def test_pending_reconciliation_uses_post_lock_time(voxhelm, monkeypatch, lock_w
     from archive.models import EnrichmentStatus
     from archive.services import enrich_item_transcript
 
+    voxhelm.state = "running"
     item = _claimed_batch_item()
     assert enrich_item_transcript(item) is True
     before_lock = timezone.now()
@@ -1506,3 +1586,205 @@ def test_sync_archived_transcription_checks_length_across_short_reads(
         assert generate_item_transcript(item=item) == "Test transcript"
         assert submitted == [b"bytes"]
     assert stored.closed
+
+
+# --- Archived formats the transcription API does not take ----------------------------
+
+
+def _archived_item(suffix: str, content_type: str, payload: bytes) -> Item:
+    path = f"items/1/audio/source{suffix}"
+    _delete_archived_object(path)
+    storages["archive_media"].save(path, ContentFile(payload))
+    return Item.objects.create(
+        original_url="https://example.com/episode",
+        audio_url=f"https://cdn.example.com/episode{suffix}",
+        kind=ItemKind.PODCAST_EPISODE,
+        archived_audio_path=path,
+        archived_audio_content_type=content_type,
+        archived_audio_size_bytes=len(payload),
+    )
+
+
+@pytest.fixture
+def fake_conversion(monkeypatch):
+    """Replaces ffmpeg; the test sets the converted bytes and reads what was converted."""
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(output=b"ID3-converted", sources=[], directory=None)
+
+    def run(command, *, output_path, **kwargs):
+        source_path = Path(command[command.index("-i") + 1])
+        fake.sources.append(source_path.read_bytes())
+        fake.directory = source_path.parent
+        output_path.write_bytes(fake.output)
+
+    monkeypatch.setattr("archive.media_archival.run_media_command", run)
+    return fake
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "suffix,content_type", [(".opus", "audio/opus"), (".aac", "audio/aac"), ("", "audio/opus")]
+)
+def test_archived_opus_and_aac_are_converted_before_transcription(
+    monkeypatch, settings, fake_conversion, suffix, content_type
+) -> None:
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    item = _archived_item(suffix, content_type, b"archived-audio")
+    sent = []
+
+    def request(*, media, **kwargs):
+        sent.append((media.filename, media.content_type, media.payload))
+        return "Transcript"
+
+    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+
+    assert generate_item_transcript(item=item) == "Transcript"
+    assert sent == [("transcription-input.mp3", "audio/mpeg", b"ID3-converted")]
+    assert fake_conversion.sources == [b"archived-audio"]
+    assert not fake_conversion.directory.exists()
+
+
+@pytest.mark.django_db
+def test_long_converted_audio_is_staged_as_a_batch_job(voxhelm, fake_conversion) -> None:
+    from archive.models import EnrichmentStatus
+    from archive.services import enrich_item_transcript
+
+    fake_conversion.output = b"ID3".ljust(MAX_TRANSCRIPTION_BYTES + 1, b"x")
+    bodies = []
+    voxhelm.on_upload = lambda request: bodies.append(b"".join(request.data))
+    item = _archived_item(".opus", "audio/opus", b"archived-audio")
+
+    assert enrich_item_transcript(item=item) is True
+    item.refresh_from_db()
+    assert item.transcript_job_id == "job-1"
+    assert b'filename="source.mp3"\r\nContent-Type: audio/mpeg\r\n' in bodies[0][:300]
+    assert fake_conversion.output in bodies[0]
+
+    # The stored job belongs to the archived file, so polling converts nothing again.
+    _make_poll_due(item)
+    voxhelm.state = "succeeded"
+    assert enrich_item_transcript(item=item) is True
+    item.refresh_from_db()
+    assert item.transcript == "Async batch transcript"
+    assert item.transcript_status == EnrichmentStatus.COMPLETE
+    assert len(fake_conversion.sources) == voxhelm.uploads() == 1
+
+
+@pytest.mark.django_db
+def test_opus_archived_as_ogg_needs_no_conversion(monkeypatch, settings, fake_conversion) -> None:
+    # Voxhelm accepts any file name whose declared type it knows.
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    item = _archived_item(".opus", "audio/ogg", b"archived-audio")
+    sent = []
+
+    def request(*, media, **kwargs):
+        sent.append((media.filename, media.content_type, media.payload))
+        return "Transcript"
+
+    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+
+    assert generate_item_transcript(item=item) == "Transcript"
+    assert sent == [("transcription-input.ogg", "audio/ogg", b"archived-audio")]
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
+def test_long_opus_archived_as_ogg_is_staged_unchanged(voxhelm, fake_conversion) -> None:
+    payload = b"archived-audio".ljust(MAX_TRANSCRIPTION_BYTES + 1, b"x")
+    bodies = []
+    voxhelm.on_upload = lambda request: bodies.append(b"".join(request.data))
+
+    with pytest.raises(TranscriptionPending):
+        generate_item_transcript(item=_archived_item(".opus", "audio/ogg", payload))
+    assert b'filename="source.opus"\r\nContent-Type: audio/ogg\r\n' in bodies[0][:300]
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("reads_before_expiry", [0, 1])
+def test_no_archived_audio_is_read_after_the_conversion_budget(
+    monkeypatch, settings, fake_conversion, reads_before_expiry
+) -> None:
+    from archive import transcriptions
+
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    # A staging allowance of 1400 s must not extend the conversion.
+    settings.ARCHIVE_TRANSCRIPTION_UPLOAD_MIN_BYTES_PER_SECOND = 1
+    item = _archived_item(".opus", "audio/opus", b"archived-audio" * 100)
+    clock = [0.0]
+    reads = []
+
+    class SlowAudio(BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            clock[0] += 100
+            return super().read(size)
+
+    def open_audio(item):
+        clock[0] += 0 if reads_before_expiry else 100
+        return SlowAudio(b"archived-audio" * 100)
+
+    monkeypatch.setattr(transcriptions, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(transcriptions, "open_archived_audio", open_audio)
+
+    with pytest.raises(TranscriptionGenerationError, match="timeout exceeded") as caught:
+        generate_item_transcript(item=item, timeout=60)
+    assert caught.value.api_called is False
+    assert len(reads) == reads_before_expiry
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
+def test_failed_conversion_sends_nothing(monkeypatch, settings) -> None:
+    from archive.media_process import MediaProcessError
+
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    item = _archived_item(".aac", "audio/aac", b"not audio")
+
+    def fail(command, **kwargs):
+        raise MediaProcessError("failed")
+
+    monkeypatch.setattr("archive.media_archival.run_media_command", fail)
+
+    with pytest.raises(TranscriptionGenerationError, match="conversion") as caught:
+        generate_item_transcript(item=item)
+    assert caught.value.api_called is False
+
+
+@pytest.mark.django_db
+def test_changed_archived_audio_is_not_converted(settings, fake_conversion) -> None:
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    item = _archived_item(".opus", "audio/opus", b"archived-audio")
+    item.archived_audio_size_bytes += 1
+
+    with pytest.raises(TranscriptionGenerationError, match="length mismatch"):
+        generate_item_transcript(item=item)
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("suffix,codec", [(".opus", "libopus"), (".aac", "aac")])
+def test_ffmpeg_converts_archived_audio_to_mp3(
+    monkeypatch, settings, tmp_path, suffix, codec
+) -> None:
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    recording = tmp_path / f"tone{suffix}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", codec, recording],
+        check=True,
+    )
+    item = _archived_item(suffix, f"audio/{suffix[1:]}", recording.read_bytes())
+    sent = []
+
+    def request(*, media, **kwargs):
+        sent.append(media.payload)
+        return "Transcript"
+
+    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+
+    assert generate_item_transcript(item=item) == "Transcript"
+    # Two seconds at 64 kbit/s, with an ID3 tag or a bare MPEG frame first.
+    assert sent[0].startswith((b"ID3", b"\xff"))
+    assert 12_000 < len(sent[0]) < 24_000

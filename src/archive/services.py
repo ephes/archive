@@ -69,6 +69,8 @@ RETRY_DELAYS = (
 SUMMARY_RETRY_DELAYS = RETRY_DELAYS
 MEDIA_ARCHIVE_RETRY_DELAYS = RETRY_DELAYS
 RETRY_MAY_COST = "Automatic retry cancelled: the configured API is no longer listed as free"
+# A batch job may wait this long in Voxhelm's queue before it is given up.
+TRANSCRIPT_JOB_MAX_WAIT_SECONDS = 24 * 60 * 60
 TRANSCRIBABLE_ITEM_KINDS = (ItemKind.PODCAST_EPISODE, ItemKind.VIDEO)
 SOURCE_VERSION_FIELDS = (
     "original_url",
@@ -616,7 +618,14 @@ def _mark_transcript_pending(item: Item, pending: TranscriptionPending, *, expec
             item.transcript_job_submitted_at = now
         item.transcript_job_id = job.job_id
         item.transcript_job_ref = job.job_ref
-        if (now - item.transcript_job_submitted_at).total_seconds() >= max_age:
+        counted_from = item.transcript_job_submitted_at
+        if pending.state != "running":
+            # Waiting behind other jobs, or unknown because Voxhelm did not answer.
+            max_age = max(max_age, TRANSCRIPT_JOB_MAX_WAIT_SECONDS)
+        elif pending.started_at is not None:
+            # The time in Voxhelm's queue does not count against a running job.
+            counted_from = max(counted_from, pending.started_at)
+        if (now - counted_from).total_seconds() >= max_age:
             message = f"Batch transcription job {job.job_id} did not finish within {max_age:g} s"
             if pending.poll_error:
                 message += f"; last status request: {pending.poll_error}"

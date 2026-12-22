@@ -147,7 +147,8 @@ def main() -> int:
             info = {
                 "url": response.geturl(),
                 "content_type": content_type,
-                "charset": response.headers.get_content_charset() or "utf-8",
+                # Empty without a declaration in the header; the page may carry its own.
+                "charset": response.headers.get_content_charset() or "",
             }
     except HTTPError as exc:
         info = {

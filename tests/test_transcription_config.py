@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 from unittest.mock import Mock
 
 import pytest
@@ -9,9 +10,9 @@ from django.core.exceptions import ImproperlyConfigured
 
 from archive.models import Item
 from archive.services import enrich_item_transcript
-from archive.transcriptions import (
+from archive.transcription_api import (
     BatchTranscriptionJobUpdate,
-    _check_batch_transcript_coverage,
+    check_batch_transcript_coverage,
     find_transcript_gaps,
 )
 
@@ -76,11 +77,11 @@ def test_gap_helper_rejects_invalid_direct_limit(value):
 def test_coverage_override_rejected_before_artifact_request(value, settings, monkeypatch):
     setattr(settings, GAP, value)
     request = Mock(side_effect=AssertionError("must reject configuration before transport"))
-    monkeypatch.setattr("archive.transcriptions._request_json", request)
+    monkeypatch.setattr("archive.transcription_api._request_json", request)
     with pytest.raises(ImproperlyConfigured, match=f"{GAP} must be a finite number"):
-        _check_batch_transcript_coverage(
+        check_batch_transcript_coverage(
             completed=BatchTranscriptionJobUpdate("job-1", "succeeded", "Text", "", "/v1/a.json"),
-            timeout=1,
+            deadline=monotonic() + 1,
         )
     request.assert_not_called()
 

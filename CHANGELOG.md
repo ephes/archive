@@ -58,6 +58,9 @@
   behaviour.
 - Fetch pages and media files through one module (`remote_fetch`) and keep temporary space, stored
   files and file types in modules of their own. No change in behaviour.
+- Separate choosing and loading the audio of a transcription (`transcription_sources`) and the client
+  of the transcription service (`transcription_api`) from the decision what to do next. No change
+  in behaviour.
 
 - Reject upstream API JSON nested deeper than 256 arrays/objects explicitly.
   CPython 3.14.11 and 3.15 decode far deeper documents without a

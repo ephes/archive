@@ -5,19 +5,18 @@ import shutil
 import subprocess
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
 
 from archive.models import Item, ItemKind
+from archive.transcription_api import TranscriptionJobFailed, find_transcript_gaps
+from archive.transcription_sources import MAX_TRANSCRIPTION_BYTES, TranscriptionGenerationError
 from archive.transcriptions import (
-    MAX_TRANSCRIPTION_BYTES,
-    TranscriptionGenerationError,
-    TranscriptionJobFailed,
     TranscriptionPending,
     can_transcribe_item,
-    find_transcript_gaps,
     generate_item_transcript,
 )
 
@@ -125,9 +124,9 @@ def test_generate_item_transcript_downloads_media_and_parses_response(
             url=request.full_url,
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
     monkeypatch.setattr(
-        "archive.transcriptions.open_remote_media",
+        "archive.transcription_sources.open_remote_media",
         lambda request, *, timeout, max_bytes: fake_urlopen(request, timeout),
     )
 
@@ -146,7 +145,7 @@ def test_generate_item_transcript_rejects_oversized_media(monkeypatch, settings)
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
 
     monkeypatch.setattr(
-        "archive.transcriptions.open_remote_media",
+        "archive.transcription_sources.open_remote_media",
         lambda request, *, timeout, max_bytes: _FakeResponse(
             b"x" * (MAX_TRANSCRIPTION_BYTES + 1),
             content_type="audio/mpeg",
@@ -186,7 +185,7 @@ def test_generate_item_transcript_prefers_archived_audio_over_remote_urls(
             url=request.full_url,
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
 
     transcript = generate_item_transcript(item=item)
 
@@ -220,7 +219,7 @@ def test_generate_item_transcript_falls_back_to_archived_video_when_audio_is_mis
             url=request.full_url,
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
 
     transcript = generate_item_transcript(item=item)
 
@@ -240,7 +239,7 @@ def test_generate_item_transcript_does_not_fallback_to_remote_when_archived_audi
     )
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         lambda request, timeout: (_ for _ in ()).throw(
             AssertionError("remote fallback should not run when archived audio exists")
         ),
@@ -310,7 +309,7 @@ def test_generate_item_transcript_stages_oversized_archived_audio_for_batch_job(
             url=request.full_url,
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
 
     assert _transcribe_through_batch_job(item) == "Batch staged transcript"
 
@@ -392,7 +391,7 @@ def test_generate_item_transcript_rejects_batch_transcript_with_missing_audio_pa
     requested: list[str] = []
     segments = _segments((0, 3536), (5672, 6378), (8508, 9208))
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         _batch_job_urlopen(segments=segments, requested=requested),
     )
 
@@ -415,7 +414,7 @@ def test_generate_item_transcript_accepts_batch_transcript_covering_the_audio(
     # A five-minute music break stays below the default ten-minute limit.
     segments = _segments((0, 3000), (3300, 11343))
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         _batch_job_urlopen(segments=segments, requested=requested),
     )
 
@@ -431,7 +430,7 @@ def test_generate_item_transcript_skips_coverage_check_when_disabled(monkeypatch
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 0
     requested: list[str] = []
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         _batch_job_urlopen(segments=_segments((0, 60), (5000, 5060)), requested=requested),
     )
 
@@ -506,7 +505,7 @@ def test_generate_item_transcript_reports_failed_batch_job_for_oversized_archive
             url=request.full_url,
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
 
     with pytest.raises(TranscriptionJobFailed, match="Batch transcription job failed"):
         _transcribe_through_batch_job(item)
@@ -525,7 +524,7 @@ def test_generate_item_transcript_rejects_oversized_archived_video_until_voxhelm
     )
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         lambda request, timeout: (_ for _ in ()).throw(
             AssertionError("remote or batch fallback should not run for oversized archived video")
         ),
@@ -549,7 +548,7 @@ def test_generate_item_transcript_rejects_unsupported_archived_media(monkeypatch
     )
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen",
+        "archive.transcription_api.urlopen",
         lambda request, timeout: (_ for _ in ()).throw(
             AssertionError("remote fallback should not run when archived audio exists")
         ),
@@ -591,7 +590,7 @@ def test_gap_check_preserves_threshold_and_input_order() -> None:
 
 
 def test_gap_check_orders_large_interval_inventory_without_a_sorted_copy(monkeypatch) -> None:
-    from archive import transcriptions
+    from archive import transcription_api
 
     segments = [
         {"start": start, "end": end}
@@ -606,13 +605,13 @@ def test_gap_check_orders_large_interval_inventory_without_a_sorted_copy(monkeyp
     def reject_sorted_copy(*args, **kwargs):
         pytest.fail("coverage must not copy the interval list for sorting")
 
-    monkeypatch.setattr(transcriptions, "sorted", reject_sorted_copy, raising=False)
+    monkeypatch.setattr(transcription_api, "sorted", reject_sorted_copy, raising=False)
     assert find_transcript_gaps(segments[::-1], **bounds) == expected
 
 
 @pytest.mark.parametrize("text", [None, {}, [], True, 12, 1.5, "", "  "])
 def test_batch_result_requires_nonempty_string_text(text) -> None:
-    from archive.transcriptions import _parse_batch_transcription_job_update
+    from archive.transcription_api import _parse_batch_transcription_job_update
 
     with pytest.raises(TranscriptionGenerationError, match="transcript text"):
         _parse_batch_transcription_job_update(
@@ -621,7 +620,7 @@ def test_batch_result_requires_nonempty_string_text(text) -> None:
 
 
 def test_batch_result_preserves_unicode_text() -> None:
-    from archive.transcriptions import _parse_batch_transcription_job_update
+    from archive.transcription_api import _parse_batch_transcription_job_update
 
     text = " Grüße 👋\n第二行 "
     update = _parse_batch_transcription_job_update(
@@ -655,7 +654,7 @@ def test_generate_transcript_rejects_malformed_batch_evidence(
             )
         return response(request, timeout)
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
     expected = "did not return transcript text" if malformed_text else "segment times were invalid"
     with pytest.raises(TranscriptionGenerationError, match=expected):
         _transcribe_through_batch_job(item)
@@ -665,10 +664,10 @@ def test_generate_transcript_rejects_malformed_batch_evidence(
 @pytest.mark.django_db
 @pytest.mark.parametrize("artifact", [None, {}, {"json": None}, {"json": []}, {"json": 12}])
 def test_enabled_coverage_requires_json_artifact(monkeypatch, settings, artifact) -> None:
-    from archive.transcriptions import (
+    from archive.transcription_api import (
         BatchTranscriptionJobUpdate,
-        _check_batch_transcript_coverage,
         _parse_batch_transcription_job_update,
+        check_batch_transcript_coverage,
     )
 
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 600
@@ -691,7 +690,7 @@ def test_enabled_coverage_requires_json_artifact(monkeypatch, settings, artifact
     )
     assert isinstance(update, BatchTranscriptionJobUpdate)
     with pytest.raises(TranscriptionGenerationError, match="segment artifact"):
-        _check_batch_transcript_coverage(completed=update, timeout=1)
+        check_batch_transcript_coverage(completed=update, deadline=monotonic() + 1)
 
 
 @pytest.mark.parametrize(
@@ -706,11 +705,11 @@ def test_enabled_coverage_requires_json_artifact(monkeypatch, settings, artifact
 def test_coverage_normalizes_each_admitted_text_once(
     monkeypatch, settings, artifact_text, matches, expected_calls
 ) -> None:
-    from archive import transcriptions
+    from archive import transcription_api
 
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 600
     settings.ARCHIVE_TRANSCRIPTION_API_BASE = "https://voxhelm.example.test/v1"
-    completed = transcriptions.BatchTranscriptionJobUpdate(
+    completed = transcription_api.BatchTranscriptionJobUpdate(
         job_id="job-synthetic",
         state="succeeded",
         transcript="Synthetic line\n\nProof",
@@ -720,20 +719,24 @@ def test_coverage_normalizes_each_admitted_text_once(
         "text": artifact_text,
         "segments": [{"start": 0, "end": 1}] if matches else None,
     }
-    monkeypatch.setattr(transcriptions, "_request_json", lambda **kwargs: payload)
-    normalize = transcriptions._normalize_transcript
+    monkeypatch.setattr(transcription_api, "_request_json", lambda **kwargs: payload)
+    normalize = transcription_api.normalize_transcript
     calls: list[str] = []
 
     def track_normalization(value: str) -> str:
         calls.append(value)
         return normalize(value)
 
-    monkeypatch.setattr(transcriptions, "_normalize_transcript", track_normalization)
+    monkeypatch.setattr(transcription_api, "normalize_transcript", track_normalization)
     if matches:
-        transcriptions._check_batch_transcript_coverage(completed=completed, timeout=1)
+        transcription_api.check_batch_transcript_coverage(
+            completed=completed, deadline=monotonic() + 1
+        )
     else:
         with pytest.raises(TranscriptionJobFailed, match="artifact text does not match its result"):
-            transcriptions._check_batch_transcript_coverage(completed=completed, timeout=1)
+            transcription_api.check_batch_transcript_coverage(
+                completed=completed, deadline=monotonic() + 1
+            )
 
     assert calls == [artifact_text, completed.transcript][:expected_calls]
 
@@ -781,7 +784,7 @@ def test_missing_coverage_evidence_cannot_publish_transcript(monkeypatch, settin
             json.dumps(payload).encode(), content_type="application/json", url=request.full_url
         )
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
     assert enrich_item_transcript(item=item) is True
     item.refresh_from_db()
     assert item.transcript_status == EnrichmentStatus.PENDING
@@ -819,7 +822,7 @@ def test_old_batch_service_requires_explicit_coverage_opt_out(monkeypatch, setti
             )
         return response(request, timeout)
 
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
     assert _transcribe_through_batch_job(item) == "Valid"
     assert not any(url.endswith("transcript.json") for url in requested)
 
@@ -899,7 +902,7 @@ def voxhelm(monkeypatch, settings) -> _FakeVoxhelm:
     settings.ARCHIVE_TRANSCRIPTION_POLL_SECONDS = 60
     settings.ARCHIVE_TRANSCRIPTION_MAX_JOB_AGE_SECONDS = 7200
     fake = _FakeVoxhelm()
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake)
     return fake
 
 
@@ -1251,7 +1254,7 @@ def test_batch_job_waiting_in_the_queue_is_kept_until_it_has_run(voxhelm) -> Non
 
 @pytest.mark.parametrize("started_at", [None, "", 5, "soon", "2026-02-31T00:00:00Z", "2026-02-01"])
 def test_unusable_batch_job_start_time_is_ignored(started_at) -> None:
-    from archive.transcriptions import _parse_batch_transcription_job_update
+    from archive.transcription_api import _parse_batch_transcription_job_update
 
     update = _parse_batch_transcription_job_update(
         {"id": "job-1", "state": "running", "started_at": started_at}
@@ -1448,7 +1451,7 @@ def test_staging_closes_reader_even_if_failed_transport_keeps_request(
     from io import BytesIO
     from urllib.error import URLError
 
-    from archive import transcriptions
+    from archive import transcription_api, transcription_sources
 
     class Reader(BytesIO):
         def close(self):
@@ -1457,7 +1460,7 @@ def test_staging_closes_reader_even_if_failed_transport_keeps_request(
             if close_error and not was_closed:
                 raise OSError("synthetic close failure")
 
-    source = transcriptions.TranscriptionSource(
+    source = transcription_sources.TranscriptionSource(
         kind="archived_audio", location="audio.mp3", content_type="audio/mpeg", size_bytes=4
     )
     opened = []
@@ -1475,10 +1478,12 @@ def test_staging_closes_reader_even_if_failed_transport_keeps_request(
             assert next(request.data) == b"test"
         raise URLError("synthetic send failure")
 
-    monkeypatch.setattr(transcriptions, "open_archived_audio", open_audio)
-    monkeypatch.setattr(transcriptions, "urlopen", interrupted_transport)
+    monkeypatch.setattr(transcription_sources, "open_archived_audio", open_audio)
+    monkeypatch.setattr(transcription_api, "urlopen", interrupted_transport)
     with pytest.raises(TranscriptionGenerationError, match=r"transport error \(URLError\)"):
-        transcriptions._stage_archived_audio_upload(item=Item(), source=source, timeout=30)
+        transcription_api.stage_archived_audio_upload(
+            item=Item(), source=source, deadline=monotonic() + 30
+        )
 
     assert retained
     assert len(opened) == int(read_payload)
@@ -1536,8 +1541,10 @@ def test_sync_archived_transcription_checks_recorded_length(
         submitted.append(media.payload)
         return "Test transcript"
 
-    monkeypatch.setattr(f"archive.transcriptions.open_archived_{media_kind}", lambda item: stored)
-    monkeypatch.setattr("archive.transcriptions._request_transcription", transcribe)
+    monkeypatch.setattr(
+        f"archive.transcription_sources.open_archived_{media_kind}", lambda item: stored
+    )
+    monkeypatch.setattr("archive.transcriptions.request_transcription", transcribe)
 
     if recorded_size in (0, 5):
         assert generate_item_transcript(item=item) == "Test transcript"
@@ -1573,8 +1580,8 @@ def test_sync_archived_transcription_checks_length_across_short_reads(
         submitted.append(media.payload)
         return "Test transcript"
 
-    monkeypatch.setattr("archive.transcriptions.open_archived_audio", lambda item: stored)
-    monkeypatch.setattr("archive.transcriptions._request_transcription", transcribe)
+    monkeypatch.setattr("archive.transcription_sources.open_archived_audio", lambda item: stored)
+    monkeypatch.setattr("archive.transcriptions.request_transcription", transcribe)
 
     if extra:
         with pytest.raises(TranscriptionGenerationError, match="Archived audio length mismatch"):
@@ -1635,7 +1642,7 @@ def test_archived_opus_and_aac_are_converted_before_transcription(
         sent.append((media.filename, media.content_type, media.payload))
         return "Transcript"
 
-    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+    monkeypatch.setattr("archive.transcriptions.request_transcription", request)
 
     assert generate_item_transcript(item=item) == "Transcript"
     assert sent == [("transcription-input.mp3", "audio/mpeg", b"ID3-converted")]
@@ -1680,7 +1687,7 @@ def test_opus_archived_as_ogg_needs_no_conversion(monkeypatch, settings, fake_co
         sent.append((media.filename, media.content_type, media.payload))
         return "Transcript"
 
-    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+    monkeypatch.setattr("archive.transcriptions.request_transcription", request)
 
     assert generate_item_transcript(item=item) == "Transcript"
     assert sent == [("transcription-input.ogg", "audio/ogg", b"archived-audio")]
@@ -1704,7 +1711,7 @@ def test_long_opus_archived_as_ogg_is_staged_unchanged(voxhelm, fake_conversion)
 def test_no_archived_audio_is_read_after_the_conversion_budget(
     monkeypatch, settings, fake_conversion, reads_before_expiry
 ) -> None:
-    from archive import transcriptions
+    from archive import transcription_sources, transcriptions
 
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     # A staging allowance of 1400 s must not extend the conversion.
@@ -1723,8 +1730,9 @@ def test_no_archived_audio_is_read_after_the_conversion_budget(
         clock[0] += 0 if reads_before_expiry else 100
         return SlowAudio(b"archived-audio" * 100)
 
-    monkeypatch.setattr(transcriptions, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(transcriptions, "open_archived_audio", open_audio)
+    for module in (transcriptions, transcription_sources):
+        monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(transcription_sources, "open_archived_audio", open_audio)
 
     with pytest.raises(TranscriptionGenerationError, match="timeout exceeded") as caught:
         generate_item_transcript(item=item, timeout=60)
@@ -1780,7 +1788,7 @@ def test_ffmpeg_converts_archived_audio_to_mp3(
         sent.append(media.payload)
         return "Transcript"
 
-    monkeypatch.setattr("archive.transcriptions._request_transcription", request)
+    monkeypatch.setattr("archive.transcriptions.request_transcription", request)
 
     assert generate_item_transcript(item=item) == "Transcript"
     # Two seconds at 64 kbit/s, with an ID3 tag or a bare MPEG frame first.

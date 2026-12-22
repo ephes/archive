@@ -1,11 +1,17 @@
 import io
 from email.message import Message
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import Request
 
 import pytest
 
-from archive import article_audio, summaries, transcriptions
+from archive import (
+    article_audio,
+    summaries,
+    transcription_api,
+    transcription_sources,
+)
 from archive.api_responses import (
     MAX_API_JSON_DEPTH,
     MAX_API_RESPONSE_BYTES,
@@ -71,16 +77,20 @@ CALLS = [
         lambda: article_audio._request_json(Request("https://api.example/"), 1, "Audio"),
     ),
     (
-        transcriptions,
-        transcriptions.TranscriptionGenerationError,
-        lambda: transcriptions._request_json(Request("https://api.example/"), 1, "Transcript"),
+        transcription_api,
+        transcription_sources.TranscriptionGenerationError,
+        lambda: transcription_api._request_json(
+            Request("https://api.example/"), deadline=monotonic() + 1, error_prefix="Transcript"
+        ),
     ),
     (summaries, summaries.SummaryGenerationError, lambda: summaries._request_summary("prompt", 1)),
     (
-        transcriptions,
-        transcriptions.TranscriptionGenerationError,
-        lambda: transcriptions._request_transcription(
-            transcriptions.DownloadedMedia("test.mp3", "audio/mpeg", b"audio"), "prompt", 1
+        transcription_api,
+        transcription_sources.TranscriptionGenerationError,
+        lambda: transcription_api.request_transcription(
+            transcription_sources.DownloadedMedia("test.mp3", "audio/mpeg", b"audio"),
+            "prompt",
+            deadline=monotonic() + 1,
         ),
     ),
 ]
@@ -111,11 +121,13 @@ def test_error_body_is_not_read(monkeypatch, module, error, call):
     assert "synthetic diagnostic" not in str(caught.value)
 
 
-@pytest.mark.parametrize("module", [article_audio, transcriptions])
+@pytest.mark.parametrize("module", [article_audio, transcription_api])
 def test_normal_json_and_exact_limit(monkeypatch, module):
     response = Response(b"{}" + b" " * (MAX_API_RESPONSE_BYTES - 2))
     monkeypatch.setattr(module, "urlopen", lambda *args, **kwargs: response)
-    assert module._request_json(Request("https://api.example/"), 1, "API") == {}
+    budget = {"timeout": 1} if module is article_audio else {"deadline": monotonic() + 1}
+    request = Request("https://api.example/")
+    assert module._request_json(request, error_prefix="API", **budget) == {}
     assert response.sizes == [MAX_API_RESPONSE_BYTES + 1]
 
 

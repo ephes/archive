@@ -59,15 +59,15 @@ from archive.step_state import (
     summary_refreshes_from_transcript,
 )
 from archive.summaries import generate_item_summaries
+from archive.transcription_api import TranscriptionJobFailed
 from archive.transcription_config import (
     size_scaled_seconds,
     transcription_max_gap_seconds,
     transcription_max_job_age_seconds,
 )
+from archive.transcription_sources import TranscriptionGenerationError
 from archive.transcriptions import (
     BatchTranscriptionJob,
-    TranscriptionGenerationError,
-    TranscriptionJobFailed,
     TranscriptionPending,
     can_transcribe_item,
     generate_item_transcript,

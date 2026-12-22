@@ -25,11 +25,9 @@ from archive.models import EnrichmentStatus as Status
 from archive.models import Item, ItemKind
 from archive.remote_fetch import MetadataExtractionError
 from archive.summaries import GeneratedSummary
-from archive.transcriptions import (
-    TranscriptionGenerationError,
-    TranscriptionJobFailed,
-    generate_item_transcript,
-)
+from archive.transcription_api import TranscriptionJobFailed
+from archive.transcription_sources import TranscriptionGenerationError
+from archive.transcriptions import generate_item_transcript
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -238,7 +236,7 @@ def test_transcript_attempts_are_bounded(monkeypatch, settings, base, error, att
 def test_failed_download_is_told_apart_from_a_failed_request(monkeypatch):
     item = Item(pk=1, original_url="https://example.com/ep.mp3", kind=ItemKind.PODCAST_EPISODE)
     monkeypatch.setattr(
-        "archive.transcriptions.open_remote_media",
+        "archive.transcription_sources.open_remote_media",
         failing([], MediaArchivalError("refused"), 9, None),
     )
     with pytest.raises(TranscriptionGenerationError) as failure:

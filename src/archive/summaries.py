@@ -6,7 +6,6 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from django.conf import settings
@@ -565,10 +564,6 @@ def _request_summary(prompt: str, timeout: int) -> str:
     try:
         with urlopen(request, timeout=timeout) as response:
             payload = decode_api_json(read_api_response(response))
-    except HTTPError as exc:
-        raise SummaryGenerationError(f"Summary API request failed: {safe_api_error(exc)}") from None
-    except URLError as exc:
-        raise SummaryGenerationError(f"Summary API request failed: {safe_api_error(exc)}") from None
     except OSError as exc:
         raise SummaryGenerationError(f"Summary API request failed: {safe_api_error(exc)}") from None
     except InvalidAPIJSON:

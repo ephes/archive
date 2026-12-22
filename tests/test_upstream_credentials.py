@@ -7,10 +7,10 @@ from urllib.response import addinfourl
 
 import pytest
 
-from archive import article_audio, transcriptions
+from archive import article_audio, transcription_api, transcription_sources
 
 
-@pytest.mark.parametrize("module", [article_audio, transcriptions])
+@pytest.mark.parametrize("module", [article_audio, transcription_api])
 @pytest.mark.parametrize(
     "path",
     [
@@ -28,13 +28,13 @@ def test_artifact_urls_refuse_foreign_authority(settings, module, path):
         (
             OSError,
             article_audio.ArticleAudioGenerationError,
-            transcriptions.TranscriptionGenerationError,
+            transcription_sources.TranscriptionGenerationError,
         )
     ):
         module._api_url(path)
 
 
-@pytest.mark.parametrize("module", [article_audio, transcriptions])
+@pytest.mark.parametrize("module", [article_audio, transcription_api])
 @pytest.mark.parametrize(
     "path,expected",
     [
@@ -49,7 +49,7 @@ def test_artifact_urls_keep_same_origin(settings, module, path, expected):
     assert module._api_url(path) == expected
 
 
-@pytest.mark.parametrize("module", ["article_audio", "transcriptions", "summaries"])
+@pytest.mark.parametrize("module", ["article_audio", "transcription_api", "summaries"])
 @pytest.mark.parametrize("method", ["GET", "POST"])
 @pytest.mark.parametrize(
     "destination",

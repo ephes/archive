@@ -2,13 +2,21 @@ import io
 import sys
 from email.message import Message
 from pathlib import Path
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import pytest
 from django.core.files.storage import storages
 
-from archive import article_audio, services, summaries, transcriptions
+from archive import (
+    article_audio,
+    services,
+    summaries,
+    transcription_api,
+    transcription_sources,
+    transcriptions,
+)
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.processing_health import processing_health_snapshot
 
@@ -37,8 +45,8 @@ def worker_setup(monkeypatch, settings):
     )
     monkeypatch.setattr(
         transcriptions,
-        "_load_transcription_media",
-        lambda **kw: transcriptions.DownloadedMedia("a.mp3", "audio/mpeg", b"audio"),
+        "load_transcription_media",
+        lambda **kw: transcription_sources.DownloadedMedia("a.mp3", "audio/mpeg", b"audio"),
     )
 
 
@@ -85,7 +93,7 @@ def hostile_json(kind):
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "stage,module",
-    [("summary", summaries), ("transcript", transcriptions), ("article_audio", article_audio)],
+    [("summary", summaries), ("transcript", transcription_api), ("article_audio", article_audio)],
 )
 @pytest.mark.parametrize("kind", ["utf8", "deep", "integer", "duplicate"])
 def test_invalid_json_resource_failures_are_controlled(
@@ -106,18 +114,21 @@ def test_invalid_json_resource_failures_are_controlled(
 @pytest.mark.parametrize(
     "module,error",
     [
-        (transcriptions, transcriptions.TranscriptionGenerationError),
+        (transcription_api, transcription_sources.TranscriptionGenerationError),
         (article_audio, article_audio.ArticleAudioGenerationError),
     ],
 )
 @pytest.mark.parametrize("kind", ["utf8", "deep", "integer", "duplicate"])
 def test_job_json_helpers_normalize_resource_failures(module, error, kind, monkeypatch):
+    budget = {"timeout": 1} if module is article_audio else {"deadline": monotonic() + 1}
     previous = sys.get_int_max_str_digits()
     try:
         response = Response(hostile_json(kind))
         monkeypatch.setattr(module, "urlopen", lambda *a, **kw: response)
         with pytest.raises(error, match="invalid JSON"):
-            module._request_json(Request("https://example.test/api"), 1, "Synthetic")
+            module._request_json(
+                Request("https://example.test/api"), error_prefix="Synthetic", **budget
+            )
         assert response.closed
     finally:
         sys.set_int_max_str_digits(previous)
@@ -126,7 +137,7 @@ def test_job_json_helpers_normalize_resource_failures(module, error, kind, monke
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "stage,module",
-    [("summary", summaries), ("transcript", transcriptions), ("article_audio", article_audio)],
+    [("summary", summaries), ("transcript", transcription_api), ("article_audio", article_audio)],
 )
 @pytest.mark.parametrize("failure_kind", ["400", "503", "url", "os"])
 def test_upstream_errors_never_retain_private_details(
@@ -157,7 +168,7 @@ def test_upstream_errors_never_retain_private_details(
     "module,parse",
     [
         (article_audio, article_audio._parse_job_update),
-        (transcriptions, transcriptions._parse_batch_transcription_job_update),
+        (transcription_api, transcription_api._parse_batch_transcription_job_update),
     ],
 )
 def test_failed_job_messages_are_private(module, parse):

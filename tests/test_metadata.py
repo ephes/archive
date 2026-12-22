@@ -2199,7 +2199,7 @@ def test_youtube_item_transcribes_from_archived_media_after_archival(monkeypatch
         return _FakeTranscriptionResponse()
 
     monkeypatch.setattr("archive.services.archive_item_audio", fake_archive_item_audio)
-    monkeypatch.setattr("archive.transcriptions.urlopen", fake_urlopen)
+    monkeypatch.setattr("archive.transcription_api.urlopen", fake_urlopen)
 
     assert enrich_item_metadata(item) is True
 

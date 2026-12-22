@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from http.client import HTTPException
 from itertools import chain
 from tempfile import NamedTemporaryFile
-from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from django.conf import settings
@@ -293,10 +292,6 @@ def store_generated_article_audio(item: Item, timeout: int = 30) -> None:
                     with suppress(Exception):
                         logger.warning("Article audio upload cleanup failed for item %s", item.pk)
             raise
-    except HTTPError as exc:
-        raise ArticleAudioGenerationError(
-            f"Article audio artifact request failed: {safe_api_error(exc)}"
-        ) from None
     except (OSError, HTTPException) as exc:
         raise ArticleAudioGenerationError(
             f"Article audio artifact request failed: {safe_api_error(exc)}"
@@ -406,10 +401,6 @@ def _request_json(request: Request, timeout: int, error_prefix: str) -> dict[str
     try:
         with urlopen(request, timeout=timeout) as response:
             payload = decode_api_json(read_api_response(response))
-    except HTTPError as exc:
-        raise ArticleAudioGenerationError(f"{error_prefix}: {safe_api_error(exc)}") from None
-    except URLError as exc:
-        raise ArticleAudioGenerationError(f"{error_prefix}: {safe_api_error(exc)}") from None
     except OSError as exc:
         raise ArticleAudioGenerationError(f"{error_prefix}: {safe_api_error(exc)}") from None
     except InvalidAPIJSON:

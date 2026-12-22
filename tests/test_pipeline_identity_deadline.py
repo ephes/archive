@@ -4,6 +4,8 @@ import pytest
 from test_upstream_wire_contract import Response
 
 from archive import article_audio as audio
+from archive import transcription_api as api
+from archive import transcription_sources as sources
 from archive import transcriptions as tr
 from archive.models import Item, ItemKind
 
@@ -11,7 +13,8 @@ from archive.models import Item, ItemKind
 @pytest.fixture
 def clock(monkeypatch, settings):
     now = [0.0]
-    monkeypatch.setattr(tr, "monotonic", lambda: now[0])
+    for module in (tr, sources):
+        monkeypatch.setattr(module, "monotonic", lambda: now[0])
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
     settings.ARCHIVE_TRANSCRIPTION_POLL_SECONDS = 3
     return now
@@ -21,18 +24,18 @@ def test_sync_transcription_receives_only_remaining_budget(clock, monkeypatch):
     item = Item(audio_url="https://example.test/a.mp3")
 
     def load(**kwargs):
-        assert kwargs["timeout"] == 10
+        assert kwargs["deadline"] == 10
         clock[0] = 6
-        return tr.DownloadedMedia("a.mp3", "audio/mpeg", b"abc")
+        return sources.DownloadedMedia("a.mp3", "audio/mpeg", b"abc")
 
     calls = []
 
     def transcribe(**kwargs):
-        calls.append(kwargs["timeout"])
+        calls.append(kwargs["deadline"] - clock[0])
         return "words"
 
-    monkeypatch.setattr(tr, "_load_transcription_media", load)
-    monkeypatch.setattr(tr, "_request_transcription", transcribe)
+    monkeypatch.setattr(tr, "load_transcription_media", load)
+    monkeypatch.setattr(tr, "request_transcription", transcribe)
     assert tr.generate_item_transcript(item, timeout=10) == "words"
     assert calls == [4]
 
@@ -52,16 +55,17 @@ def test_transcription_only_reads_upload_rate_when_staging(
     import io
 
     del settings.ARCHIVE_TRANSCRIPTION_UPLOAD_MIN_BYTES_PER_SECOND
-    monkeypatch.setattr(tr, "MAX_TRANSCRIPTION_BYTES", 2)
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: io.BytesIO(payload))
+    for module in (tr, sources):
+        monkeypatch.setattr(module, "MAX_TRANSCRIPTION_BYTES", 2)
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: io.BytesIO(payload))
     monkeypatch.setattr(
-        tr,
+        sources,
         "_download_remote_media",
-        lambda **kw: tr.DownloadedMedia("a.mp3", "audio/mpeg", payload),
+        lambda **kw: sources.DownloadedMedia("a.mp3", "audio/mpeg", payload),
     )
-    monkeypatch.setattr(tr, "_request_transcription", lambda **kw: "words")
+    monkeypatch.setattr(tr, "request_transcription", lambda **kw: "words")
     monkeypatch.setattr(
-        tr, "_stage_archived_audio_upload", lambda **kw: pytest.fail("upload started")
+        tr, "stage_archived_audio_upload", lambda **kw: pytest.fail("upload started")
     )
     item = Item(audio_url="https://example.test/a.mp3")
     if recorded_size is not None:
@@ -81,16 +85,16 @@ def test_expired_sync_pipeline_cannot_submit_or_publish(step, clock, monkeypatch
 
     def load(**kwargs):
         clock[0] = 10 if step == "load" else 6
-        return tr.DownloadedMedia("a.mp3", "audio/mpeg", b"abc")
+        return sources.DownloadedMedia("a.mp3", "audio/mpeg", b"abc")
 
-    def transcribe(**kwargs):
+    def request(req, timeout):
         calls.append(True)
         clock[0] = 10
-        return "late words"
+        return Response({"text": "late words"})
 
-    monkeypatch.setattr(tr, "_load_transcription_media", load)
-    monkeypatch.setattr(tr, "_request_transcription", transcribe)
-    with pytest.raises(tr.TranscriptionGenerationError, match="[Tt]ime"):
+    monkeypatch.setattr(tr, "load_transcription_media", load)
+    monkeypatch.setattr(api, "urlopen", request)
+    with pytest.raises(sources.TranscriptionGenerationError, match="[Tt]ime"):
         tr.generate_item_transcript(Item(audio_url="https://example.test/a.mp3"), timeout=10)
     assert calls == ([] if step == "load" else [True])
 
@@ -98,31 +102,31 @@ def test_expired_sync_pipeline_cannot_submit_or_publish(step, clock, monkeypatch
 @pytest.mark.parametrize("complete", [False, True])
 def test_batch_pipeline_does_not_restart_timeout(clock, monkeypatch, settings, complete):
     item = Item(
-        archived_audio_path="a.mp3", archived_audio_size_bytes=tr.MAX_TRANSCRIPTION_BYTES + 1
+        archived_audio_path="a.mp3", archived_audio_size_bytes=sources.MAX_TRANSCRIPTION_BYTES + 1
     )
     calls = []
 
     def stage(**kw):
-        calls.append(("stage", kw["timeout"]))
+        calls.append(("stage", kw["deadline"] - clock[0]))
         clock[0] = 4
         return "upload-a"
 
     def submit(**kw):
-        calls.append(("submit", kw["timeout"]))
+        calls.append(("submit", kw["deadline"] - clock[0]))
         clock[0] = 8
-        return tr.BatchTranscriptionJobUpdate(
+        return api.BatchTranscriptionJobUpdate(
             "job-a", "succeeded" if complete else "queued", "words"
         )
 
     def coverage(**kw):
-        calls.append(("coverage", kw["timeout"]))
+        calls.append(("coverage", kw["deadline"] - clock[0]))
 
-    monkeypatch.setattr(tr, "_stage_archived_audio_upload", stage)
-    monkeypatch.setattr(tr, "_submit_batch_transcription_job", submit)
-    monkeypatch.setattr(tr, "_check_batch_transcript_coverage", coverage)
+    monkeypatch.setattr(tr, "stage_archived_audio_upload", stage)
+    monkeypatch.setattr(tr, "submit_batch_transcription_job", submit)
+    monkeypatch.setattr(tr, "check_batch_transcript_coverage", coverage)
     monkeypatch.setattr(
         tr,
-        "_poll_batch_transcription_job",
+        "poll_batch_transcription_job",
         lambda **kw: pytest.fail("the submitting pass waited for the batch job"),
     )
     if complete:
@@ -202,8 +206,9 @@ def test_real_batch_boundaries_share_deadline(clock, monkeypatch, settings, expi
 
     settings.ARCHIVE_TRANSCRIPTION_POLL_SECONDS = 1
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 600
-    monkeypatch.setattr(tr, "MAX_TRANSCRIPTION_BYTES", 0)
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: io.BytesIO(b"a"))
+    for module in (tr, sources):
+        monkeypatch.setattr(module, "MAX_TRANSCRIPTION_BYTES", 0)
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: io.BytesIO(b"a"))
     item = Item(
         archived_audio_path="a.mp3",
         archived_audio_content_type="audio/mpeg",
@@ -236,11 +241,11 @@ def test_real_batch_boundaries_share_deadline(clock, monkeypatch, settings, expi
             clock[0] = 10
         return Response(payload)
 
-    monkeypatch.setattr(tr, "urlopen", request)
+    monkeypatch.setattr(api, "urlopen", request)
     submitting = [("uploads", 10), ("jobs", 6)]
     polling = [("job-a", 10), ("segments.json", 1)]
     if expire_at in ("uploads", "jobs"):
-        with pytest.raises(tr.TranscriptionGenerationError, match="[Tt]ime"):
+        with pytest.raises(sources.TranscriptionGenerationError, match="[Tt]ime"):
             tr.generate_item_transcript(item, timeout=10)
         index = [name for name, _ in submitting].index(expire_at)
         assert seen == submitting[: index + 1]
@@ -275,18 +280,18 @@ def test_storage_staging_deadline_closes_source_without_starting_transport(clock
             return super().read(size)
 
     source = SlowSource(b"abc")
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: source)
-    monkeypatch.setattr(tr, "urlopen", upstream_http.open_authenticated_url)
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: source)
+    monkeypatch.setattr(api, "urlopen", upstream_http.open_authenticated_url)
     monkeypatch.setattr(
         upstream_http.subprocess,
         "run",
         lambda *a, **kw: pytest.fail("expired staged body sent to network"),
     )
-    with pytest.raises(tr.TranscriptionGenerationError, match="[Tt]ime"):
-        tr._stage_archived_audio_upload(
+    with pytest.raises(sources.TranscriptionGenerationError, match="[Tt]ime"):
+        api.stage_archived_audio_upload(
             item=Item(),
-            source=tr.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
-            timeout=10,
+            source=sources.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
+            deadline=10,
         )
     assert source.closed
 
@@ -301,7 +306,7 @@ def test_staging_checks_deadline_after_closing_source(clock, close_time):
             clock[0] = close_time
 
     source = TimedSource(b"abc")
-    body = tr._iter_file_multipart_formdata(
+    body = api._iter_file_multipart_formdata(
         boundary="synthetic",
         field_name="file",
         filename="a.mp3",
@@ -314,7 +319,7 @@ def test_staging_checks_deadline_after_closing_source(clock, close_time):
     assert next(body) == b"abc"
 
     if close_time == 10:
-        with pytest.raises(tr.TranscriptionGenerationError, match="pipeline timeout"):
+        with pytest.raises(sources.TranscriptionGenerationError, match="pipeline timeout"):
             next(body)
         assert list(body) == []
     else:
@@ -341,3 +346,14 @@ def test_synthesis_identity_hashes_the_submitted_payload(monkeypatch):
     audio._submit_synthesis_job(item, "words", timeout=10, api_key="synthetic")
     audio._submit_synthesis_job(item, "words", timeout=10, api_key="synthetic")
     assert captured[0] == captured[1] == audio._task_ref_for_script(item, "words")
+
+
+def test_expired_direct_request_is_not_built(clock, monkeypatch):
+    def build(**kwargs):
+        raise AssertionError("must check the deadline before copying the audio")
+
+    monkeypatch.setattr(api, "_encode_multipart_formdata", build)
+    media = sources.DownloadedMedia("a.mp3", "audio/mpeg", b"abc")
+    clock[0] = 10
+    with pytest.raises(sources.TranscriptionGenerationError, match="timeout exceeded"):
+        api.request_transcription(media, "", deadline=10)

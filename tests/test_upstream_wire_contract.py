@@ -1,10 +1,13 @@
 import io
 import json
 from email.message import Message
+from time import monotonic
 
 import pytest
 
 from archive import article_audio as audio
+from archive import transcription_api as api
+from archive import transcription_sources as sources
 from archive import transcriptions as tr
 from archive.models import Item, ItemKind
 
@@ -19,7 +22,7 @@ class Response(io.BytesIO):
 @pytest.mark.parametrize(
     "module,parse,error",
     [
-        (tr, tr._parse_batch_transcription_job_update, tr.TranscriptionGenerationError),
+        (api, api._parse_batch_transcription_job_update, sources.TranscriptionGenerationError),
         (audio, audio._parse_job_update, audio.ArticleAudioGenerationError),
     ],
 )
@@ -33,7 +36,7 @@ def test_job_ids_are_bounded_scalars(module, parse, error, value):
 
 @pytest.mark.parametrize(
     "parse",
-    [tr._parse_batch_transcription_job_update, audio._parse_job_update],
+    [api._parse_batch_transcription_job_update, audio._parse_job_update],
 )
 def test_job_ids_up_to_the_stored_width_are_admitted(parse):
     assert parse({"id": "x" * 64, "state": "queued"}).job_id == "x" * 64
@@ -50,7 +53,7 @@ def test_longest_admitted_synthesis_job_id_fits_the_item_field():
 @pytest.mark.parametrize(
     "parse,error",
     [
-        (tr._parse_batch_transcription_job_update, tr.TranscriptionGenerationError),
+        (api._parse_batch_transcription_job_update, sources.TranscriptionGenerationError),
         (audio._parse_job_update, audio.ArticleAudioGenerationError),
     ],
 )
@@ -69,8 +72,8 @@ def test_artifacts_require_bounded_string_paths(kind, value):
         (audio._parse_job_update, audio.ArticleAudioGenerationError, {"artifacts": {"mp3": value}})
         if kind == "audio"
         else (
-            tr._parse_batch_transcription_job_update,
-            tr.TranscriptionGenerationError,
+            api._parse_batch_transcription_job_update,
+            sources.TranscriptionGenerationError,
             {"text": "words", "artifacts": {"json": value}},
         )
     )
@@ -81,7 +84,7 @@ def test_artifacts_require_bounded_string_paths(kind, value):
 @pytest.mark.parametrize(
     "module,parse",
     [
-        (tr, tr._parse_batch_transcription_job_update),
+        (api, api._parse_batch_transcription_job_update),
         (audio, audio._parse_job_update),
     ],
 )
@@ -106,7 +109,7 @@ def test_wrong_poll_identity_preserves_previous_results(kind, monkeypatch, setti
         article_audio_artifact_path="/v1/previous.mp3",
     )
     result = {"text": "Wrong transcript", "artifacts": {"mp3": "/v1/wrong.mp3"}}
-    module = audio if kind == "audio" else tr
+    module = audio if kind == "audio" else api
     monkeypatch.setattr(
         module,
         "urlopen",
@@ -115,14 +118,14 @@ def test_wrong_poll_identity_preserves_previous_results(kind, monkeypatch, setti
     if kind == "transcript":
         monkeypatch.setattr(
             tr,
-            "_load_transcription_media",
-            lambda **kw: (_ for _ in ()).throw(tr._ArchivedAudioRequiresBatchUpload()),
+            "load_transcription_media",
+            lambda **kw: (_ for _ in ()).throw(sources.AudioRequiresBatchUpload()),
         )
-        monkeypatch.setattr(tr, "_stage_archived_audio_upload", lambda **kw: "upload-a")
+        monkeypatch.setattr(tr, "stage_archived_audio_upload", lambda **kw: "upload-a")
         monkeypatch.setattr(
             tr,
-            "_submit_batch_transcription_job",
-            lambda **kw: tr.BatchTranscriptionJobUpdate("job-a", "queued"),
+            "submit_batch_transcription_job",
+            lambda **kw: api.BatchTranscriptionJobUpdate("job-a", "queued"),
         )
         settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 0
         with pytest.raises(tr.TranscriptionPending) as submitted:
@@ -151,13 +154,15 @@ def test_wrong_poll_identity_preserves_previous_results(kind, monkeypatch, setti
     ],
 )
 def test_multipart_header_values_refused_before_open(filename, content_type):
-    with pytest.raises(tr.TranscriptionGenerationError, match="multipart"):
-        body = tr._iter_file_multipart_formdata(
+    with pytest.raises(sources.TranscriptionGenerationError, match="multipart"):
+        body = api._iter_file_multipart_formdata(
             boundary="synthetic",
             field_name="file",
             filename=filename,
             content_type=content_type,
             file_opener=lambda: pytest.fail("source opened before header validation"),
+            expected_size=3,
+            deadline=monotonic() + 5,
         )
         next(body)
 
@@ -167,15 +172,17 @@ def test_multipart_parser_and_length_share_exact_encoding(filename):
     from email.parser import BytesParser
     from email.policy import default
 
-    chunks = tr._iter_file_multipart_formdata(
+    chunks = api._iter_file_multipart_formdata(
         boundary="synthetic",
         field_name="file",
         filename=filename,
         content_type="audio/mpeg",
         file_opener=lambda: io.BytesIO(b"synthetic media"),
+        expected_size=len(b"synthetic media"),
+        deadline=monotonic() + 5,
     )
     body = b"".join(chunks)
-    length = tr._multipart_content_length(
+    length = api._multipart_content_length(
         boundary="synthetic",
         field_name="file",
         filename=filename,
@@ -199,8 +206,8 @@ def test_staged_length_checked_before_transport(actual, monkeypatch, settings):
     from archive import upstream_http
 
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: io.BytesIO(actual))
-    monkeypatch.setattr(tr, "urlopen", upstream_http.open_authenticated_url)
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: io.BytesIO(actual))
+    monkeypatch.setattr(api, "urlopen", upstream_http.open_authenticated_url)
     calls = []
 
     def run(command, **kwargs):
@@ -217,30 +224,33 @@ def test_staged_length_checked_before_transport(actual, monkeypatch, settings):
         )
 
     monkeypatch.setattr(upstream_http.subprocess, "run", run)
-    source = tr.TranscriptionSource("archived_audio", "source.mp3", "audio/mpeg", 3)
+    source = sources.TranscriptionSource("archived_audio", "source.mp3", "audio/mpeg", 3)
     if len(actual) == 3:
-        assert tr._stage_archived_audio_upload(item=Item(), source=source, timeout=5) == "upload-a"
+        assert (
+            api.stage_archived_audio_upload(item=Item(), source=source, deadline=monotonic() + 5)
+            == "upload-a"
+        )
         assert len(calls) == 1
     else:
-        with pytest.raises(tr.TranscriptionGenerationError, match="length"):
-            tr._stage_archived_audio_upload(item=Item(), source=source, timeout=5)
+        with pytest.raises(sources.TranscriptionGenerationError, match="length"):
+            api.stage_archived_audio_upload(item=Item(), source=source, deadline=monotonic() + 5)
         assert not calls
 
 
 @pytest.mark.parametrize("value", [None, {}, True, "x" * 201])
 def test_upload_ids_are_validated(value, monkeypatch, settings):
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: io.BytesIO(b"abc"))
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: io.BytesIO(b"abc"))
 
     def upload(request, timeout, **kwargs):
         b"".join(request.data)
         return Response({"id": value})
 
-    monkeypatch.setattr(tr, "urlopen", upload)
-    with pytest.raises(tr.TranscriptionGenerationError, match="upload identifier"):
-        tr._stage_archived_audio_upload(
+    monkeypatch.setattr(api, "urlopen", upload)
+    with pytest.raises(sources.TranscriptionGenerationError, match="upload identifier"):
+        api.stage_archived_audio_upload(
             item=Item(),
-            source=tr.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
-            timeout=5,
+            source=sources.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
+            deadline=monotonic() + 5,
         )
 
 
@@ -260,19 +270,19 @@ def test_staging_failure_closes_source_without_network(mode, monkeypatch, settin
             return b"x"  # Keeps growing, but only one excess byte may be read.
 
     source = Source()
-    monkeypatch.setattr(tr, "open_archived_audio", lambda item: source)
-    monkeypatch.setattr(tr, "urlopen", upstream_http.open_authenticated_url)
+    monkeypatch.setattr(sources, "open_archived_audio", lambda item: source)
+    monkeypatch.setattr(api, "urlopen", upstream_http.open_authenticated_url)
     monkeypatch.setattr(
         upstream_http.subprocess,
         "run",
         lambda *a, **kw: pytest.fail("network process started for rejected source"),
     )
     settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES = 2 if mode == "over-limit" else 100
-    with pytest.raises(tr.TranscriptionGenerationError):
-        tr._stage_archived_audio_upload(
+    with pytest.raises(sources.TranscriptionGenerationError):
+        api.stage_archived_audio_upload(
             item=Item(),
-            source=tr.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
-            timeout=5,
+            source=sources.TranscriptionSource("archived_audio", "a.mp3", "audio/mpeg", 3),
+            deadline=monotonic() + 5,
         )
     assert source.closed or mode == "over-limit"
     assert source.calls <= 2
@@ -280,7 +290,7 @@ def test_staging_failure_closes_source_without_network(mode, monkeypatch, settin
 
 @pytest.mark.parametrize("result_artifacts", [{"artifacts": None}, {"artifacts": {"json": None}}])
 def test_null_transcription_artifacts_mean_no_segment_evidence(result_artifacts):
-    update = tr._parse_batch_transcription_job_update(
+    update = api._parse_batch_transcription_job_update(
         {
             "id": "job-a",
             "state": "succeeded",
@@ -293,8 +303,8 @@ def test_null_transcription_artifacts_mean_no_segment_evidence(result_artifacts)
 
 @pytest.mark.parametrize("container", [[], "", 7, True])
 def test_transcription_artifacts_container_must_be_an_object(container):
-    with pytest.raises(tr.TranscriptionGenerationError, match="artifact"):
-        tr._parse_batch_transcription_job_update(
+    with pytest.raises(sources.TranscriptionGenerationError, match="artifact"):
+        api._parse_batch_transcription_job_update(
             {
                 "id": "job-a",
                 "state": "succeeded",
@@ -305,9 +315,11 @@ def test_transcription_artifacts_container_must_be_an_object(container):
 
 def test_staging_diagnostic_never_echoes_source_url():
     private = "https://user:password@example.test/private.bin?signature=secret"
-    with pytest.raises(tr.TranscriptionGenerationError) as caught:
-        tr._stage_archived_audio_upload(
-            item=Item(), source=tr.TranscriptionSource("archived_audio", private, "", 3), timeout=5
+    with pytest.raises(sources.TranscriptionGenerationError) as caught:
+        api.stage_archived_audio_upload(
+            item=Item(),
+            source=sources.TranscriptionSource("archived_audio", private, "", 3),
+            deadline=monotonic() + 5,
         )
     assert str(caught.value) == "Unsupported archived audio type for transcription"
 
@@ -325,7 +337,7 @@ def test_ambiguous_poll_json_preserves_item(kind, member, reverse, monkeypatch, 
         article_audio_job_id="job-a",
         article_audio_artifact_path="/v1/previous.mp3",
     )
-    module = audio if kind == "audio" else tr
+    module = audio if kind == "audio" else api
     path_key = "mp3" if kind == "audio" else "json"
     artifacts = {path_key: "/v1/new-file"}
     result = {"text": "Untrusted new transcript", "artifacts": artifacts}
@@ -372,8 +384,8 @@ def test_ambiguous_poll_json_preserves_item(kind, member, reverse, monkeypatch, 
         (audio.generate_item_article_audio, audio.ArticleAudioGenerationError)
         if kind == "audio"
         else (
-            lambda item: tr._poll_batch_transcription_job("job-a", 1),
-            tr.TranscriptionGenerationError,
+            lambda item: api.poll_batch_transcription_job("job-a", deadline=monotonic() + 1),
+            sources.TranscriptionGenerationError,
         )
     )
     with pytest.raises(error, match="invalid JSON"):

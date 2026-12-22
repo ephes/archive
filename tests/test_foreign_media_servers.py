@@ -27,7 +27,7 @@ from archive.summaries import (
     extract_summary_source_from_html,
     extract_summary_source_from_url,
 )
-from archive.transcriptions import _download_remote_media
+from archive.transcription_sources import _download_remote_media
 
 
 @pytest.fixture
@@ -292,7 +292,7 @@ def test_mp3_type_spellings_are_archived_as_mpeg(server, declared):
 
     assert archived.object_name.endswith("/source.mp3")
     assert archived.content_type == "audio/mpeg"
-    media = _download_remote_media(f"{server.url}/listen?id=1", timeout=10)
+    media = _download_remote_media(f"{server.url}/listen?id=1", deadline=time.monotonic() + 10)
     assert (media.filename, media.content_type) == ("transcription-input.mp3", "audio/mpeg")
 
 
@@ -306,7 +306,7 @@ def test_requested_file_name_decides_after_a_redirect_to_an_untyped_blob(server,
 
     assert archived.object_name.endswith("/source.m4a")
     assert archived.content_type.startswith("audio/")
-    media = _download_remote_media(f"{server.url}/ep.m4a", timeout=10)
+    media = _download_remote_media(f"{server.url}/ep.m4a", deadline=time.monotonic() + 10)
     assert (media.filename, media.content_type) == ("transcription-input.m4a", "audio/mp4")
 
 

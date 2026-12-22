@@ -7,8 +7,9 @@ from pathlib import Path
 from urllib.request import Request
 
 import pytest
+from test_upstream_wire_contract import Response as JSONResponse
 
-from archive import transcriptions, upstream_http
+from archive import transcription_api, transcription_sources, transcriptions, upstream_http
 
 
 @pytest.mark.parametrize("stage", ["dns", "headers", "body", "close"])
@@ -80,14 +81,14 @@ def test_poll_does_not_accept_or_request_after_deadline(monkeypatch, settings, t
     clock = [10.0 if timing == "expired" else 0.0]
     calls = []
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 0
-    monkeypatch.setattr(transcriptions, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(transcription_sources, "monotonic", lambda: clock[0])
 
-    def poll(job_id, timeout, **kwargs):
+    def request(request, timeout):
         calls.append(timeout)
         clock[0] = 10 if timing == "late" else 5
-        return transcriptions.BatchTranscriptionJobUpdate(job_id, "succeeded", "words")
+        return JSONResponse({"id": "synthetic", "state": "succeeded", "result": {"text": "words"}})
 
-    monkeypatch.setattr(transcriptions, "_poll_batch_transcription_job", poll)
+    monkeypatch.setattr(transcription_api, "urlopen", request)
     job = transcriptions.BatchTranscriptionJob("synthetic", "synthetic-ref")
     if timing == "in-time":
         assert transcriptions._poll_stored_batch_transcription_job(job=job, deadline=10) == "words"
@@ -103,11 +104,11 @@ def test_poll_does_not_accept_or_request_after_deadline(monkeypatch, settings, t
 def test_poll_does_not_admit_a_transcript_normalized_after_deadline(monkeypatch, settings):
     clock = [0.0]
     settings.ARCHIVE_TRANSCRIPTION_MAX_GAP_SECONDS = 0
-    monkeypatch.setattr(transcriptions, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(transcription_sources, "monotonic", lambda: clock[0])
     monkeypatch.setattr(
         transcriptions,
-        "_poll_batch_transcription_job",
-        lambda job_id, timeout, **kwargs: transcriptions.BatchTranscriptionJobUpdate(
+        "poll_batch_transcription_job",
+        lambda job_id, deadline: transcription_api.BatchTranscriptionJobUpdate(
             job_id, "succeeded", "words"
         ),
     )
@@ -116,7 +117,7 @@ def test_poll_does_not_admit_a_transcript_normalized_after_deadline(monkeypatch,
         clock[0] = 11
         return value
 
-    monkeypatch.setattr(transcriptions, "_normalize_transcript", slow_normalize)
+    monkeypatch.setattr(transcriptions, "normalize_transcript", slow_normalize)
     job = transcriptions.BatchTranscriptionJob("synthetic", "synthetic-ref")
     with pytest.raises(transcriptions.TranscriptionPending) as pending:
         transcriptions._poll_stored_batch_transcription_job(job=job, deadline=10)

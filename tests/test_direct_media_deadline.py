@@ -177,7 +177,8 @@ def test_direct_download_refuses_loopback_source_by_default(media_server, monkey
 def test_remote_transcription_source_obeys_pipeline_deadline(
     media_server, path, monkeypatch, settings, tmp_path
 ):
-    from archive.transcriptions import TranscriptionGenerationError, generate_item_transcript
+    from archive.transcription_sources import TranscriptionGenerationError
+    from archive.transcriptions import generate_item_transcript
 
     monkeypatch.setattr(
         "archive.remote_fetch.TemporaryDirectory",
@@ -185,7 +186,7 @@ def test_remote_transcription_source_obeys_pipeline_deadline(
     )
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
     monkeypatch.setattr(
-        "archive.transcriptions._request_transcription",
+        "archive.transcriptions.request_transcription",
         lambda **kwargs: pytest.fail("a timed-out download must not reach transcription"),
     )
     item = Item.objects.create(
@@ -204,16 +205,19 @@ def test_remote_transcription_source_obeys_pipeline_deadline(
 def test_remote_transcription_source_size_limit_uses_transcription_message(
     media_server, monkeypatch, settings
 ):
+    from archive import transcription_sources
     from archive import transcriptions as tr
 
-    monkeypatch.setattr(tr, "MAX_TRANSCRIPTION_BYTES", 3)
+    monkeypatch.setattr(transcription_sources, "MAX_TRANSCRIPTION_BYTES", 3)
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
     item = Item.objects.create(
         original_url=media_server + "/page",
         audio_url=media_server + "/fast.mp3",
         kind=ItemKind.PODCAST_EPISODE,
     )
-    with pytest.raises(tr.TranscriptionGenerationError, match="transcription limit"):
+    with pytest.raises(
+        transcription_sources.TranscriptionGenerationError, match="transcription limit"
+    ):
         tr.generate_item_transcript(item, timeout=2)
 
 
@@ -224,7 +228,7 @@ def test_fast_remote_transcription_source_is_loaded(media_server, monkeypatch, s
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
     seen = []
     monkeypatch.setattr(
-        tr, "_request_transcription", lambda **kwargs: seen.append(kwargs["media"]) or "words"
+        tr, "request_transcription", lambda **kwargs: seen.append(kwargs["media"]) or "words"
     )
     item = Item.objects.create(
         original_url=media_server + "/page",
@@ -238,7 +242,8 @@ def test_fast_remote_transcription_source_is_loaded(media_server, monkeypatch, s
 
 @pytest.mark.django_db(transaction=True)
 def test_remote_transcription_failure_keeps_fixed_diagnostic(media_server, settings):
-    from archive.transcriptions import TranscriptionGenerationError, generate_item_transcript
+    from archive.transcription_sources import TranscriptionGenerationError
+    from archive.transcriptions import generate_item_transcript
 
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "synthetic"
     item = Item.objects.create(

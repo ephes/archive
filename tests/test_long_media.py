@@ -30,16 +30,15 @@ from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.media_files import S3RangeReader, ensure_temp_space, open_archived_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.services import _mark_transcript_pending
+from archive.transcription_api import stage_archived_audio_upload
 from archive.transcription_config import (
     size_scaled_seconds,
     transcription_min_bytes_per_second,
 )
+from archive.transcription_sources import TranscriptionGenerationError, select_transcription_source
 from archive.transcriptions import (
     BatchTranscriptionJob,
-    TranscriptionGenerationError,
     TranscriptionPending,
-    _select_transcription_source,
-    _stage_archived_audio_upload,
     generate_item_transcript,
     staging_allowance_seconds,
 )
@@ -593,12 +592,12 @@ def test_staging_refuses_without_temp_space_before_any_request(settings, monkeyp
     item = _long_item(5000)
     monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: 4999)
     monkeypatch.setattr(
-        "archive.transcriptions.urlopen", lambda *a, **k: pytest.fail("request was sent")
+        "archive.transcription_api.urlopen", lambda *a, **k: pytest.fail("request was sent")
     )
 
     with pytest.raises(TranscriptionGenerationError, match="free temporary disk space"):
-        _stage_archived_audio_upload(
-            item=item, source=_select_transcription_source(item), timeout=30
+        stage_archived_audio_upload(
+            item=item, source=select_transcription_source(item), deadline=time.monotonic() + 30
         )
 
 
@@ -609,8 +608,8 @@ def test_staged_transcription_deadline_grows_with_the_archived_size(settings, mo
     item = _long_item(3 * GIB)
     seen = {}
 
-    def capture(*, item, source, timeout, deadline):
-        seen["timeout"] = timeout
+    def capture(*, item, source, deadline):
+        seen["timeout"] = deadline - time.monotonic()
         raise TranscriptionPending(BatchTranscriptionJob(job_id="job-1", job_ref="ref"))
 
     monkeypatch.setattr(
@@ -822,15 +821,15 @@ def test_sync_sized_archived_audio_keeps_the_stage_timeout(settings, monkeypatch
     item = _long_item(20 * 1024 * 1024)
     seen = {}
 
-    def capture(*, media, prompt, timeout, deadline):
-        seen["timeout"] = timeout
+    def capture(*, media, prompt, deadline):
+        seen["timeout"] = deadline - time.monotonic()
         return "short transcript"
 
     monkeypatch.setattr(
-        "archive.transcriptions._read_archived_media",
+        "archive.transcription_sources._read_archived_media",
         lambda **kwargs: SimpleNamespace(),
     )
-    monkeypatch.setattr("archive.transcriptions._request_transcription", capture)
+    monkeypatch.setattr("archive.transcriptions.request_transcription", capture)
     assert generate_item_transcript(item, timeout=60) == "short transcript"
     # 20 MiB at 1 KiB/s would be 20480 s; the synchronous request keeps 60 s.
     assert 50 < seen["timeout"] <= 60
@@ -842,8 +841,8 @@ def test_small_archived_audio_keeps_the_stage_timeout(settings, monkeypatch):
     item = _long_item(30 * 1024 * 1024)
     seen = {}
 
-    def capture(*, item, source, timeout, deadline):
-        seen["timeout"] = timeout
+    def capture(*, item, source, deadline):
+        seen["timeout"] = deadline - time.monotonic()
         raise TranscriptionPending(BatchTranscriptionJob(job_id="job-1", job_ref="ref"))
 
     monkeypatch.setattr(
@@ -986,8 +985,8 @@ def test_multi_gigabyte_archived_audio_stages_end_to_end_without_buffering(
     item = _long_item(size)
     before = _peak_rss_bytes()
 
-    upload_id = _stage_archived_audio_upload(
-        item=item, source=_select_transcription_source(item), timeout=900
+    upload_id = stage_archived_audio_upload(
+        item=item, source=select_transcription_source(item), deadline=time.monotonic() + 900
     )
 
     assert upload_id == "upload-long"
@@ -1208,7 +1207,7 @@ def test_real_ytdlp_stops_before_the_first_postprocessor_without_progress_callba
 def test_staging_budget_is_recomputed_after_disk_admission(
     settings, monkeypatch, admission_seconds
 ):
-    from archive import media_files, transcriptions
+    from archive import media_files, transcription_api, transcription_sources
 
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
     settings.ARCHIVE_TRANSCRIPTION_API_BASE = "https://voxhelm.example.test/v1"
@@ -1221,26 +1220,26 @@ def test_staging_budget_is_recomputed_after_disk_admission(
         clock += admission_seconds
         return 10**15
 
-    def send(*, item, source, suffix, timeout, deadline):
-        sends.append((timeout, deadline))
+    def send(*, item, source, suffix, deadline):
+        sends.append(deadline)
         return "upload-1"
 
     monkeypatch.setattr(media_files, "monotonic", lambda: clock)
-    monkeypatch.setattr(transcriptions, "monotonic", lambda: clock)
+    monkeypatch.setattr(transcription_sources, "monotonic", lambda: clock)
     monkeypatch.setattr(media_files, "_temp_free_bytes", disk_space)
-    monkeypatch.setattr(transcriptions, "_send_staged_upload", send)
+    monkeypatch.setattr(transcription_api, "_send_staged_upload", send)
 
     if admission_seconds > 10:
         with pytest.raises(TranscriptionGenerationError, match="pipeline timeout"):
-            _stage_archived_audio_upload(
-                item=item, source=_select_transcription_source(item), timeout=10
+            stage_archived_audio_upload(
+                item=item, source=select_transcription_source(item), deadline=clock + 10
             )
         assert sends == []
     else:
         assert (
-            _stage_archived_audio_upload(
-                item=item, source=_select_transcription_source(item), timeout=10
+            stage_archived_audio_upload(
+                item=item, source=select_transcription_source(item), deadline=clock + 10
             )
             == "upload-1"
         )
-        assert sends == [(1, 110)]
+        assert sends == [110]

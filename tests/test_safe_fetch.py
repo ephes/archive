@@ -15,7 +15,8 @@ from archive.models import Item, ItemKind
 from archive.remote_fetch import MetadataExtractionError
 from archive.safe_fetch import BlockedFetchError, check_resolved_address, open_public_url
 from archive.summaries import SummaryGenerationError, extract_summary_source_from_url
-from archive.transcriptions import TranscriptionGenerationError, generate_item_transcript
+from archive.transcription_sources import TranscriptionGenerationError
+from archive.transcriptions import generate_item_transcript
 
 
 class _Handler(BaseHTTPRequestHandler):

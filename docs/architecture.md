@@ -28,6 +28,12 @@ Behaviour, configuration and operations are described in the [README](../README.
    - `media_files` holds what every module with large files needs: the shared limit for
      temporary space, reading archived files, and uploads under a reservation.
    - `media_types` and `media_urls` hold the rules for file types and media addresses.
+   - `transcriptions` decides how an item is transcribed: directly, by a new batch job or by
+     asking after a stored one. `transcription_sources` chooses, loads and converts the audio;
+     `transcription_api` is the client of the service, including the check of a batch result.
+   - `upstream_http` (requests with a key, kept on the configured origin), `api_responses`
+     (reading, JSON, safe error texts) and `upstream_jobs` (checked job values) are shared by the
+     clients of transcription, summary and article audio.
 6. **Reading**: `views` and `weeks` serve the pages, feeds, week JSON and audio.
 
 `media_storage` owns the reservations and the only deletion path of stored media,
@@ -42,8 +48,14 @@ Every step is complete on its own; the most valuable one comes first.
 |---|---|---|---|
 | 1. Step state and queue | `services` (2100 lines, the most frequently changed module) mixed queue, step execution, status rules and calendar weeks. The rule "what does a finished or restarted step look like" existed about fifteen times with hand-kept field lists; every new retry or job field had to be added to all of them. | `step_state`, `work_queue` and `weeks`; `services` only runs steps | done |
 | 2. Media files and downloads | `media_archival` is a library for three other modules, which import its private names. Two modules start the same download child process with separate copies of its protocol. | `remote_fetch`, `media_files`, `media_types` and `media_urls`; `media_archival` archives, and holds the ffmpeg conversions, also the one for transcription | done |
-| 3. Voxhelm jobs | `transcriptions` mixes choosing and loading a source with the batch-job client; `article_audio` repeats the request, error and job-envelope handling. | One client for API requests; batch transcription jobs in their own module | planned |
+| 3. Transcription | `transcriptions` (1200 lines) mixed choosing and loading a source, the client of the service and the course of a transcription. Most functions took a timeout and an optional deadline that said the same thing in two ways; only tests used the variant without a deadline. | `transcription_sources` and `transcription_api`; `transcriptions` decides; one deadline everywhere | done |
 | 4. Reading and API | `views` holds pages, feeds, search, public audio and the JSON API. | One module each | planned |
 
-Not planned: splitting the `Item` model or its table (needs a schema change), and the HTML
-parsers in `metadata` and `summaries`, which are long but each has one purpose.
+Not planned:
+
+- splitting the `Item` model or its table (needs a schema change);
+- the HTML parsers in `metadata` and `summaries`, which are long but each has one purpose;
+- one common client for transcription, summary and article audio jobs. What they share is in the
+  three modules named above. The rest differs on purpose: a transcription job that succeeded
+  without a usable result has failed for good, a status request that fails does not end it, and
+  each step reports its own error texts.

@@ -9,6 +9,13 @@ SECRET_KEY = "test-secret-key"
 ALLOWED_HOSTS = ["testserver", "localhost", "127.0.0.1"]
 CSRF_TRUSTED_ORIGINS = ["http://testserver"]
 ARCHIVE_API_TOKEN = "test-api-token"
+# A test whose fake misses the call site must fail, not reach a real service or send a real key.
+ARCHIVE_SUMMARY_API_KEY = ""
+ARCHIVE_TRANSCRIPTION_API_KEY = ""
+ARCHIVE_ARTICLE_AUDIO_API_KEY = ""
+ARCHIVE_SUMMARY_API_BASE = "http://api.invalid/v1"
+ARCHIVE_TRANSCRIPTION_API_BASE = "http://api.invalid/v1"
+ARCHIVE_ARTICLE_AUDIO_API_BASE = "http://api.invalid/v1"
 MIDDLEWARE = [  # noqa: F405
     middleware
     for middleware in MIDDLEWARE  # noqa: F405

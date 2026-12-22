@@ -2077,7 +2077,8 @@ including text that stands directly in plain blocks such as `<div>` and table ce
 selects and text areas stay excluded. Such text counts only from 200 characters on, because less
 is usually a loading notice or a newsletter form, and only from 2,000 characters on if the first
 reading found any text: an essay whose only paragraph is a quote is read in full, while a short
-post does not gain the menus around it.
+post does not gain the menus around it. A `<div role="alert">` is left out: it holds
+messages such as the one PyPI sends to bots instead of the page.
 Open text/list container lookup and closure use linear total stack work, including
 omitted and unmatched end tags. At most 4,096 such containers may be open at once;
 excess nesting refuses the whole source with a fixed error, without using partial

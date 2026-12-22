@@ -43,7 +43,8 @@
   destroyed). Stored titles do not change.
 - Find the page text when `</head>` is omitted, when the whole page sits in one form, and when the
   text stands in plain blocks without paragraphs, also when a quote is the page's only paragraph;
-  the summary and article audio used to miss it.
+  the summary and article audio used to miss it. A `<div role="alert">` among them is left out,
+  so the notice PyPI sends to bots instead of the page is not taken for its text.
 - Keep a transcription job that waits in Voxhelm's queue for up to 24 hours (previously 2 hours
   including the wait, after which the finished transcript was never fetched). A running job keeps
   its limit, now counted from its start.

@@ -194,3 +194,26 @@ def test_short_post_is_kept_without_the_menu_in_plain_blocks():
     post = "A short post of one sentence, complete as it is."
     html = f"<div>{'Menu entry ' * 150}</div><p>{post}</p>"
     assert summaries.extract_summary_source_from_html(html).extracted_text == post
+
+
+def test_challenge_page_for_bots_has_no_page_text():
+    """PyPI answers 200 with this page instead of the project's."""
+    notice = (
+        "A required part of this site couldn’t load. This may be due to a browser extension, "
+        "network issues, or browser settings. Please check your connection, disable any ad "
+        "blockers, or try using a different browser."
+    )
+    html = (
+        "<html><head><title>Client Challenge</title></head><body>"
+        "<noscript><p>Please enable JavaScript to proceed.</p></noscript>"
+        f'<div id="loading-error" role="alert">{notice}</div></body></html>'
+    )
+    assert summaries.extract_summary_source_from_html(html).extracted_text == ""
+
+
+def test_alert_in_plain_blocks_is_left_out_of_the_text_around_it():
+    post = "A post without paragraph elements. " * 9
+    alert = '<div role="alert">Browser <div>outdated.</div> <ul><li>Update it</ul></div>'
+    html = f"<main><div>{post}</div>{alert}{post}</main>"
+    source = summaries.extract_summary_source_from_html(html)
+    assert source.extracted_text == f"{post.strip()}\n\n{post.strip()}"

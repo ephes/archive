@@ -144,6 +144,8 @@ class _SummaryHTMLParser(HTMLParser):
         self._content_start: int | None = None
         # Index of the first chunk emitted by the open top-level <li>, if any.
         self._top_level_item_start: int | None = None
+        # Container and chunk positions at which an open <div role="alert"> began.
+        self._alert_start: tuple[int, int] | None = None
 
     def handle_starttag(self, tag: str, attrs) -> None:
         lowered = tag.lower()
@@ -183,6 +185,13 @@ class _SummaryHTMLParser(HTMLParser):
             self._flush_text()
             if lowered == "li" and self._content_start is None:
                 self._top_level_item_start = len(self.text_chunks)
+            if (
+                self._alert_start is None
+                and self._layout_tags
+                and lowered == "div"
+                and ("role", "alert") in attrs
+            ):
+                self._alert_start = (len(self._text_containers), len(self.text_chunks))
             self._open_container(lowered)
         elif lowered in self._LIST_TAGS and self._content_start is not None:
             self._flush_text()
@@ -247,6 +256,10 @@ class _SummaryHTMLParser(HTMLParser):
 
     def _close_containers_from(self, index: int) -> None:
         self._flush_text()
+        if self._alert_start is not None and self._alert_start[0] >= index:
+            # A message about the page, such as the one PyPI sends to bots instead of it.
+            del self.text_chunks[self._alert_start[1] :]
+            self._alert_start = None
         while len(self._text_containers) > index:
             tag = self._text_containers.pop()
             positions = self._open_positions[tag]

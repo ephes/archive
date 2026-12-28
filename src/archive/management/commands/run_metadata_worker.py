@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from archive.models import ITEM_STEP_STATUS_FIELDS, Item
+from archive.processing_health import Heartbeat
 from archive.services import enrich_item_metadata
 from archive.transcriptions import staging_allowance_seconds
 from archive.work_queue import (
@@ -35,6 +36,7 @@ class Command(BaseCommand):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._shutdown_requested = Event()
+        self._heartbeat = Heartbeat()
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -99,12 +101,17 @@ class Command(BaseCommand):
         self.stderr.write(f"Received signal {signum}; shutting down after the current step.")
         self._shutdown_requested.set()
 
+    def _should_stop(self) -> bool:
+        # Asked between the steps of an item, which can take more than an hour each.
+        self._heartbeat.beat()
+        return self._shutdown_requested.is_set()
+
     def handle(self, *args, **options) -> None:
         stale_processing_after = self._validate_options(options)
         signal.signal(signal.SIGTERM, self._request_shutdown)
         signal.signal(signal.SIGINT, self._request_shutdown)
 
-        while not self._shutdown_requested.is_set():
+        while not self._should_stop():
             recovered = recover_stale_processing_items(
                 stale_before=timezone.now() - timedelta(seconds=stale_processing_after)
             )
@@ -119,7 +126,7 @@ class Command(BaseCommand):
             timed_out_in_pass = False
             skipped_item_ids: set[int] = set()
             for _ in range(options["limit"]):
-                if self._shutdown_requested.is_set():
+                if self._should_stop():
                     break
                 item = claim_pending_item(exclude_ids=skipped_item_ids)
                 if item is None:
@@ -135,7 +142,7 @@ class Command(BaseCommand):
                             summary_timeout=options["summary_timeout"],
                             media_archive_timeout=options["media_archive_timeout"],
                             transcription_timeout=options["transcription_timeout"],
-                            should_stop=self._shutdown_requested.is_set,
+                            should_stop=self._should_stop,
                         )
                 except Item.DoesNotExist:
                     if Item.objects.using(item._state.db).filter(pk=item.pk).exists():

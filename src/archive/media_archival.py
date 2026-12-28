@@ -66,6 +66,10 @@ class ArchivedAudio:
     source_size_bytes: int = 0
 
 
+class _VideoAtAudioAddress(MediaArchivalError):
+    """The item's audio address delivered a video file."""
+
+
 def archive_media_source(item: Item) -> tuple[str | None, str | None]:
     """Return the chosen source in its audio or video slot."""
     audio_url, video_url = resolve_media_sources_for_item(item)
@@ -95,7 +99,13 @@ def archive_item_audio(item: Item, timeout: int = 300) -> ArchivedAudio:
             purpose="Audio archival",
             timeout=_remaining_archive_time(deadline),
         ):
-            return _archive_direct_audio(item=item, source_url=audio_source_url, deadline=deadline)
+            try:
+                return _archive_direct_audio(
+                    item=item, source_url=audio_source_url, deadline=deadline
+                )
+            except _VideoAtAudioAddress:
+                # A video podcast: download it again as a video and extract its audio.
+                video_source_url = audio_source_url
 
     if video_source_url is not None:
         # Two temporary files: the downloaded source and the extracted audio (a
@@ -321,6 +331,12 @@ def _downloaded_type(
     """The file suffix and content type under which a download is stored."""
     content_type = (response.headers.get_content_type() or "").lower()
     final_url = response.geturl() or source_url
+    if (
+        content_type in VIDEO_CONTENT_TYPE_SUFFIXES
+        and content_type not in by_content_type
+        and detect_video_suffix(source_url)
+    ):
+        raise _VideoAtAudioAddress(f"Unsupported {label} for archival: {content_type}")
     suffix = detect_suffix(final_url, content_type, by_content_type=by_content_type)
     if content_type not in GENERIC_CONTENT_TYPES:
         if not suffix:

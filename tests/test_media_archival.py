@@ -264,13 +264,17 @@ def test_archive_item_audio_rejects_video_downloads_over_size_limit(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("kind", "field"), [(ItemKind.VIDEO, "media_url"), (ItemKind.PODCAST_EPISODE, "audio_url")]
+)
 def test_archive_item_audio_extracts_audio_from_direct_video_and_tracks_source(
-    monkeypatch,
+    monkeypatch, kind, field
 ) -> None:
+    # A video podcast names its video file as the episode's audio.
     item = Item.objects.create(
-        original_url="https://example.com/video.mp4",
-        media_url="https://cdn.example.com/video.mp4",
-        kind=ItemKind.VIDEO,
+        original_url="https://example.com/talk",
+        kind=kind,
+        **{field: "https://cdn.example.com/video.mp4"},
     )
     _delete_storage_objects(
         f"items/{item.pk}/video/source.mp4",
@@ -301,11 +305,16 @@ def test_archive_item_audio_extracts_audio_from_direct_video_and_tracks_source(
 
 
 @pytest.mark.django_db
-def test_archive_item_audio_prefers_video_path_for_webm_video_urls(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("kind", "field"), [(ItemKind.VIDEO, "media_url"), (ItemKind.PODCAST_EPISODE, "audio_url")]
+)
+def test_archive_item_audio_prefers_video_path_for_webm_video_urls(
+    monkeypatch, kind, field
+) -> None:
     item = Item.objects.create(
-        original_url="https://example.com/video.webm",
-        media_url="https://cdn.example.com/video.webm",
-        kind=ItemKind.VIDEO,
+        original_url="https://example.com/talk",
+        kind=kind,
+        **{field: "https://cdn.example.com/video.webm"},
     )
     _delete_storage_objects(
         f"items/{item.pk}/video/source.webm",

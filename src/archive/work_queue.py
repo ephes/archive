@@ -19,12 +19,20 @@ from archive.article_audio import can_generate_article_audio
 from archive.classification import classify_item
 from archive.media_archival import can_archive_audio
 from archive.media_storage import schedule_retired_source_media_cleanup
-from archive.models import ITEM_STEP_STATUS_FIELDS, EnrichmentStatus, Item, ItemKind
+from archive.models import (
+    ITEM_STEP_STATUS_FIELDS,
+    ITEM_STEPS,
+    EnrichmentStatus,
+    Item,
+    ItemKind,
+)
 from archive.step_state import (
+    HOLD_ARTICLE_AUDIO_ERROR,
     prepare_item_for_enrichment,
     reset_item_archive_for_source_change,
     set_fields,
     set_item_classification,
+    settled_downstream_steps,
 )
 from archive.transcriptions import can_transcribe_item
 
@@ -172,6 +180,60 @@ _ELIGIBILITY: dict[str, tuple[Callable[[datetime], Q], Callable[[Item, datetime]
     ),
     "article_audio": (_article_audio_query, _article_audio_should_start),
 }
+
+
+# Items with a failed step, given up or not.
+ANY_STEP_FAILED = Q(
+    *(Q(**{field: EnrichmentStatus.FAILED}) for field in ITEM_STEP_STATUS_FIELDS),
+    _connector=Q.OR,
+)
+
+
+def given_up_steps(item: Item) -> list[str]:
+    """The item's failed steps that still have something to do but no attempt left.
+
+    Article audio held by an operator is not among them, nor is a transcript while the
+    media archival is still at it: once it succeeds, the transcript is tried again.
+    """
+    settled = {step for step, _ in settled_downstream_steps(item)}
+    if item.media_archive_status != EnrichmentStatus.COMPLETE and _has_attempt_left(
+        item, "media_archive"
+    ):
+        settled.add("transcript")
+    return [
+        step
+        for step in ITEM_STEPS
+        if getattr(item, f"{step}_status") == EnrichmentStatus.FAILED
+        and step not in settled
+        and not _has_attempt_left(item, step)
+        and not (step == "article_audio" and item.article_audio_error == HOLD_ARTICLE_AUDIO_ERROR)
+    ]
+
+
+def _has_attempt_left(item: Item, step: str) -> bool:
+    if step == "enrichment":
+        return item.enrichment_retry_at is not None
+    if step in {"summary", "media_archive"}:
+        return getattr(item, f"{step}_retry_count") <= len(RETRY_DELAYS)
+    # Transcripts and article audio wait for their next attempt as pending.
+    return False
+
+
+def accept_given_up_steps(item: Item, *, using: str | None = None) -> list[str]:
+    """Settle the item's given-up steps without a result; return their names.
+
+    The errors stay visible. Reprocessing the item starts the steps again.
+    """
+    using = using or item._state.db or "default"
+    with transaction.atomic(using=using):
+        item.refresh_from_db(from_queryset=Item.objects.using(using).select_for_update())
+        if item.has_processing_status():
+            return []
+        steps = given_up_steps(item)
+        if steps:
+            values = {f"{step}_status": EnrichmentStatus.COMPLETE for step in steps}
+            item.save(using=using, update_fields=set_fields(item, values))
+    return steps
 
 
 def claim_pending_item(*, exclude_ids: set[int] | None = None) -> Item | None:

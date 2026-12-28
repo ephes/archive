@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Report items whose processing step was given up (`given_up_items` per step) and the last sign of
+  life of the worker (`worker`) at `/api/health/`. Both used to look healthy. The new admin action
+  `Accept failed steps of selected items` settles steps that can never succeed. Migration `0028`
+  adds a small table.
+- Archive and transcribe episodes whose audio address is a video file (video podcasts); they failed
+  with "Unsupported media type for archival: video/mp4".
 - Transcribe media that is archived only on a later attempt (YouTube pages and audio over
   25 MiB stayed without a transcript for good).
 - Retry failed metadata extraction, transcription and article audio after 5 minutes,

@@ -24,6 +24,10 @@ _NO_TRANSCRIPT_JOB = {
     "transcript_poll_at": None,
 }
 TRANSCRIPT_JOB_FIELDS = tuple(_NO_TRANSCRIPT_JOB)
+HOLD_ARTICLE_AUDIO_ERROR = (
+    "Held by reprocess_items --hold-article-audio; "
+    "release with reprocess_items --only article_audio"
+)
 _NO_ARCHIVED_MEDIA = {
     "archived_audio_path": "",
     "archived_audio_content_type": "",
@@ -213,7 +217,7 @@ def mark_transcript_outdated(item: Item) -> list[str]:
     return set_fields(item, values)
 
 
-def _settled_downstream_steps(item: Item) -> Iterator[tuple[str, str]]:
+def settled_downstream_steps(item: Item) -> Iterator[tuple[str, str]]:
     """Steps after the metadata that have nothing left to do, each with the reason."""
     if item.has_current_transcript:
         yield "transcript", "transcript already exists"
@@ -232,7 +236,7 @@ def _settled_downstream_steps(item: Item) -> Iterator[tuple[str, str]]:
 def normalize_item_downstream_state(item: Item) -> list[str]:
     """Mark the settled steps complete without queueing any work."""
     changed: list[str] = []
-    for step, _ in _settled_downstream_steps(item):
+    for step, _ in settled_downstream_steps(item):
         changed += change_fields(item, clean_step(step, EnrichmentStatus.COMPLETE))
     return changed
 
@@ -240,7 +244,7 @@ def normalize_item_downstream_state(item: Item) -> list[str]:
 def describe_item_downstream_normalization(item: Item) -> list[str]:
     """What ``normalize_item_downstream_state`` would change, one line per step."""
     descriptions: list[str] = []
-    for step, reason in _settled_downstream_steps(item):
+    for step, reason in settled_downstream_steps(item):
         changes = [
             f"{field.removeprefix(f'{step}_')}: "
             f"{_display_value(getattr(item, field))} -> {_display_value(value)}"

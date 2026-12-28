@@ -1102,13 +1102,17 @@ In production, ops-control's `just archive-reprocess` runs it on macmini.
 monitor (Nyxmon on macmini polls `http://127.0.0.1:10041/api/health/`) can notice when one
 silently stops succeeding. It needs no authentication and exposes only step names, counts and
 timestamps: no item IDs, titles, URLs or error messages. Responses carry
-`Cache-Control: no-store`. A request uses up to three data queries for step state, recent
-event totals, and active streak membership.
+`Cache-Control: no-store`. A request uses up to five data queries for step state, recent
+event totals, active streak membership, the worker's heartbeat, and the items with a failed step.
 
 ```json
 {
   "generated_at": "2026-11-01T12:00:00+00:00",
   "window_hours": 24,
+  "worker": {
+    "last_seen_at": "2026-11-01T11:59:21+00:00",
+    "last_seen_age_seconds": 39
+  },
   "steps": {
     "media_archive_youtube": {
       "successes": 1,
@@ -1118,7 +1122,8 @@ event totals, and active streak membership.
       "last_failure_at": "2026-11-01T11:40:00+00:00",
       "failing_since": "2026-10-30T18:02:11+00:00",
       "failing_for_seconds": 151069,
-      "failing_items": 2
+      "failing_items": 2,
+      "given_up_items": 1
     },
     "metadata": {"successes": 6, "failures": 0, "...": "..."},
     "media_archive_other": {"...": "..."},
@@ -1128,6 +1133,12 @@ event totals, and active streak membership.
   }
 }
 ```
+
+`worker` says when the background worker last showed that it is running. It does so at most once
+a minute: on every pass, idle ones included, and between the steps of an item. A single step may
+take up to about 70 minutes (media archival, or staging the largest file for transcription), so
+only an age of several hours means that the worker stands still. Both values are `null` until a
+worker of this release has started.
 
 The steps are `metadata` (metadata extraction), `media_archive_youtube` (audio downloaded from
 a YouTube page through `yt-dlp`), `media_archive_other` (every other audio/video archival),
@@ -1154,6 +1165,14 @@ Per step:
 - `failing_items`: distinct items with a failed attempt since `failing_since`. Retries of one
   item count once, so a value of two or more points to a systemic problem rather than one
   broken source.
+- `given_up_items`: items whose step is `failed` with no attempt left, although there still is
+  something to do. A success of another item does not clear them, nothing retries them, and they
+  stay until someone acts: re-queue the step ([Re-queueing failed steps](#re-queueing-failed-steps)),
+  or, when the source is gone for good, choose `Accept failed steps of selected items` in the
+  admin's item list. That marks the given-up steps complete without a result and keeps their
+  error; `Reprocess selected items` starts them again. Article audio held with
+  `--hold-article-audio` is not counted. Pages that refuse the fetcher or are PDF files end up here
+  under `metadata`, which is normal.
 
 An explicit `now` passed to `processing_health_snapshot` sets the event window and
 the reference for age calculations. Latest timestamps and streak membership
@@ -1198,7 +1217,8 @@ repeated failure observations at one timestamp count each distinct item once. Or
 observations are timestamped after acquiring the database write lock.
 Health snapshots read all projection tables in one consistent SQLite read transaction;
 concurrent WAL writers can continue, and each response reflects one complete database view.
-Response construction happens after the read transaction. Snapshots use two SELECT queries (states and recent attempt totals), plus one grouped
+Response construction happens after the read transaction. Snapshots use four SELECT queries
+(states, recent attempt totals, the worker's heartbeat, items with a failed step), plus one grouped
 membership count when any step is failing, independent of the number of failing steps.
 When the migration creating these tables runs, it seeds
 `media_archive_youtube.last_success_at` with the `shared_at` of the newest

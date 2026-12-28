@@ -6,15 +6,18 @@ transcription, summaries, article audio). ``processing_health_snapshot`` turns
 them into the JSON served at ``/api/health/``: success and failure
 counts over a recent window, the latest success and failure per step, and how
 long and across how many distinct items a step has been failing without any
-success in between. Only step names, counts and timestamps leave this module,
-never item titles, URLs or error messages.
+success in between. It also counts the items whose step was given up, and says when
+the worker last showed that it is running. Only step names, counts and timestamps
+leave this module, never item titles, URLs or error messages.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from django.db import router, transaction
@@ -28,20 +31,51 @@ from archive.models import (
     ProcessingFailureItem,
     ProcessingStep,
     ProcessingStepState,
+    WorkerHeartbeat,
 )
 from archive.read_snapshot import snapshot_read_transaction
+from archive.work_queue import ANY_STEP_FAILED, given_up_steps
 
 logger = logging.getLogger(__name__)
 
 HEALTH_WINDOW = timedelta(hours=24)
 EVENT_RETENTION = timedelta(days=30)
 EVENT_PRUNE_BATCH_SIZE = 100
+HEARTBEAT_INTERVAL_SECONDS = 60
 
 
 def media_archive_step(item: Item) -> str:
     if uses_supported_video_page_source(item):
         return ProcessingStep.MEDIA_ARCHIVE_YOUTUBE
     return ProcessingStep.MEDIA_ARCHIVE_OTHER
+
+
+def _health_step(item: Item, step: str) -> str:
+    """The reported step of an item's step."""
+    if step == "enrichment":
+        return ProcessingStep.METADATA
+    return media_archive_step(item) if step == "media_archive" else step
+
+
+class Heartbeat:
+    """Records that the worker is running, at most once per interval."""
+
+    def __init__(self) -> None:
+        self._next_at = 0.0
+
+    def beat(self) -> None:
+        """Never raises into the worker; a failed write is tried again at the next call."""
+        if monotonic() < self._next_at:
+            return
+        try:
+            WorkerHeartbeat.objects.using(
+                router.db_for_write(ProcessingStepState)
+            ).update_or_create(pk=1, defaults={"seen_at": timezone.now()})
+        except Exception:
+            with suppress(Exception):
+                logger.exception("Could not record the worker's heartbeat")
+        else:
+            self._next_at = monotonic() + HEARTBEAT_INTERVAL_SECONDS
 
 
 def record_step_outcome(
@@ -171,6 +205,14 @@ def processing_health_snapshot(
                 .values("step")
                 .annotate(total=Count("item_id"))
             }
+        seen_at = (
+            WorkerHeartbeat.objects.using(using).values_list("seen_at", flat=True).filter(pk=1)
+        ).first()
+        given_up = Counter(
+            _health_step(item, step)
+            for item in Item.objects.using(using).filter(ANY_STEP_FAILED)
+            for step in given_up_steps(item)
+        )
 
     steps: dict[str, dict[str, Any]] = {}
     for step in supported_steps:
@@ -187,11 +229,16 @@ def processing_health_snapshot(
             "failing_since": _isoformat(failing_since),
             "failing_for_seconds": _age_seconds(failing_since, reference) or 0,
             "failing_items": failing_counts.get(step, 0),
+            "given_up_items": given_up[step],
         }
 
     return {
         "generated_at": now.isoformat(),
         "window_hours": int(HEALTH_WINDOW.total_seconds() // 3600),
+        "worker": {
+            "last_seen_at": _isoformat(seen_at),
+            "last_seen_age_seconds": _age_seconds(seen_at, reference),
+        },
         "steps": steps,
     }
 

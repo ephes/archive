@@ -153,7 +153,8 @@ def test_large_audio_that_only_the_archive_can_supply_is_transcribed(monkeypatch
     assert (item.transcript_status, item.transcript) == (Status.COMPLETE, "Spoken text")
 
 
-def test_late_archive_makes_no_second_attempt_at_a_paid_service(monkeypatch, settings):
+@pytest.mark.parametrize("accepted", [False, True])
+def test_late_archive_makes_no_second_attempt_at_a_paid_service(monkeypatch, settings, accepted):
     settings.ARCHIVE_TRANSCRIPTION_API_BASE = PAID
     monkeypatch.setattr(
         services, "archive_item_audio", failing([], MediaArchivalError("HTTP 503"), 1, archived)
@@ -166,10 +167,12 @@ def test_late_archive_makes_no_second_attempt_at_a_paid_service(monkeypatch, set
     )
     item = podcast()
     run_pass()
+    status = Status.COMPLETE if accepted else Status.FAILED
+    Item.objects.filter(pk=item.pk).update(transcript_status=status)
     run_due_passes(item, passes=3)
     assert item.has_archived_audio
     assert len(calls) == 1
-    assert (item.transcript_status, item.transcript_error) == (Status.FAILED, "HTTP 503")
+    assert (item.transcript_status, item.transcript_error) == (status, "HTTP 503")
 
 
 def test_late_archive_keeps_a_transcript_entered_by_hand(monkeypatch):

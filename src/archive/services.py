@@ -417,9 +417,8 @@ def _requeue_transcript_for_archived_media(item: Item) -> list[str]:
         # Queued, or waiting for a scheduled retry, which will use the archived file.
         return []
     if (
-        item.transcript_status == EnrichmentStatus.FAILED
-        and item.transcript_retry_count
-        and not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
+        # Also when an operator has accepted the failure.
+        item.transcript_retry_count and not _is_free_api(settings.ARCHIVE_TRANSCRIPTION_API_BASE)
     ):
         # The one attempt at a service that may charge has been made.
         return []

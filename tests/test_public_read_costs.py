@@ -164,7 +164,8 @@ def test_health_groups_all_current_streak_counts_in_one_query(
         record_step_outcome(step, succeeded=False, item_id=10, now=NOW - timedelta(hours=1))
         record_step_outcome(step, succeeded=False, item_id=20, now=NOW - timedelta(minutes=30))
         record_step_outcome(step, succeeded=False, item_id=None, now=NOW)
-    with django_assert_num_queries(3 if active_count else 2):
+    # Two more read the worker's heartbeat and the items with a failed step.
+    with django_assert_num_queries(5 if active_count else 4):
         snapshot = processing_health_snapshot(NOW)
     for index, step in enumerate(steps):
         data = snapshot["steps"][step]
@@ -173,7 +174,7 @@ def test_health_groups_all_current_streak_counts_in_one_query(
         assert data["failures"] == (3 if index < 2 else 4)
     if steps:
         record_step_outcome(steps[0], succeeded=True, item_id=30, now=NOW)
-        with django_assert_num_queries(3 if active_count > 1 else 2):
+        with django_assert_num_queries(5 if active_count > 1 else 4):
             reset = processing_health_snapshot(NOW)
         assert reset["steps"][steps[0]]["failing_items"] == 0
         assert reset["steps"][steps[0]]["failing_since"] is None

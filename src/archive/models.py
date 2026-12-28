@@ -445,3 +445,9 @@ class ProcessingFailureItem(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["step", "item_id"], name="archive_failure_step_item")
         ]
+
+
+class WorkerHeartbeat(models.Model):
+    """When the background worker last showed that it is running (a single row)."""
+
+    seen_at = models.DateTimeField()

@@ -10,16 +10,16 @@ from django.utils import timezone
 
 from archive.media_archival import can_archive_audio
 from archive.models import EnrichmentStatus, Item, ItemKind
-from archive.step_state import clean_step, summary_generation_needed
+from archive.step_state import (
+    HOLD_ARTICLE_AUDIO_ERROR,
+    clean_step,
+    summary_generation_needed,
+)
 from archive.transcriptions import can_transcribe_item
 from archive.work_queue import IN_FLIGHT
 
 STEPS = ("summary", "media_archive", "transcript", "article_audio")
 MAX_SELECTED_ITEMS = 10_000
-HOLD_ARTICLE_AUDIO_ERROR = (
-    "Held by reprocess_items --hold-article-audio; "
-    "release with reprocess_items --only article_audio"
-)
 
 
 def parse_item_ids(tokens: list[str]) -> list[int]:

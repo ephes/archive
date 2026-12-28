@@ -421,3 +421,21 @@ def test_worker_polls_saved_article_audio_job_with_blank_sources(monkeypatch, se
     item.refresh_from_db()
     assert item.article_audio_status == EnrichmentStatus.PENDING
     assert item.article_audio_poll_at > now
+
+
+@pytest.mark.django_db
+def test_worker_shows_that_it_is_running_between_the_steps_of_an_item(monkeypatch):
+    Item.objects.create(original_url="https://example.com/long")
+    beats = []
+    monkeypatch.setattr(worker.Heartbeat, "beat", lambda self: beats.append("beat"))
+
+    def enrich(*, item, should_stop, **kwargs):
+        beats.clear()
+        assert should_stop() is False
+        assert beats == ["beat"]
+        Item.objects.filter(pk=item.pk).update(enrichment_status=EnrichmentStatus.FAILED)
+        return True
+
+    monkeypatch.setattr(worker, "enrich_item_metadata", enrich)
+    call_command("run_metadata_worker", once=True, limit=1)
+    assert beats

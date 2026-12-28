@@ -13,7 +13,11 @@ from archive.forms import ItemAdminForm
 from archive.media_storage import schedule_retired_source_media_cleanup
 from archive.models import Item
 from archive.step_state import describe_item_downstream_normalization
-from archive.work_queue import ReprocessItemDisappeared, request_item_reprocess
+from archive.work_queue import (
+    ReprocessItemDisappeared,
+    accept_given_up_steps,
+    request_item_reprocess,
+)
 
 REPROCESS_PAGE_SIZE = 200
 
@@ -21,7 +25,7 @@ REPROCESS_PAGE_SIZE = 200
 @admin.register(Item)
 class ItemAdmin(admin.ModelAdmin):
     form = ItemAdminForm
-    actions = ("reprocess_selected_items",)
+    actions = ("reprocess_selected_items", "accept_selected_failures")
     list_display = (
         "display_title",
         "kind",
@@ -128,6 +132,15 @@ class ItemAdmin(admin.ModelAdmin):
     def downstream_state_diagnostic(self, obj: Item) -> str:
         changes = describe_item_downstream_normalization(obj)
         return "clean" if not changes else "\n".join(changes)
+
+    @admin.action(permissions=["change"], description="Accept failed steps of selected items")
+    def accept_selected_failures(self, request, queryset) -> None:
+        # Read the rows before the first write transaction of the loop.
+        items = list(queryset.only("pk"))
+        accepted = sum(len(accept_given_up_steps(item)) for item in items)
+        self.message_user(
+            request, f"Accepted {accepted} failed step(s) of {len(items)} item(s) without a result."
+        )
 
     @admin.action(permissions=["change"], description="Reprocess selected items")
     def reprocess_selected_items(self, request, queryset) -> None:

@@ -14,6 +14,7 @@ from test_media_publication import fake_video_download
 
 from archive.metadata import ExtractedMetadata
 from archive.models import (
+    ITEM_STEP_STATUS_FIELDS,
     EnrichmentStatus,
     Item,
     ItemKind,
@@ -21,8 +22,11 @@ from archive.models import (
     ProcessingFailureItem,
     ProcessingStep,
     ProcessingStepState,
+    WorkerHeartbeat,
 )
 from archive.processing_health import (
+    HEARTBEAT_INTERVAL_SECONDS,
+    Heartbeat,
     media_archive_step,
     processing_health_snapshot,
     record_step_outcome,
@@ -32,6 +36,8 @@ from archive.services import (
     enrich_item_media_archive,
     enrich_item_metadata,
 )
+from archive.step_state import HOLD_ARTICLE_AUDIO_ERROR
+from archive.work_queue import RETRY_DELAYS, accept_given_up_steps, claim_pending_item
 
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 YOUTUBE = ProcessingStep.MEDIA_ARCHIVE_YOUTUBE
@@ -44,6 +50,7 @@ STEP_KEYS = {
     "failing_since",
     "failing_for_seconds",
     "failing_items",
+    "given_up_items",
 }
 
 
@@ -70,7 +77,107 @@ def test_snapshot_reports_every_step_with_empty_state() -> None:
             "failing_since": None,
             "failing_for_seconds": 0,
             "failing_items": 0,
+            "given_up_items": 0,
         }
+    assert snapshot["worker"] == {"last_seen_at": None, "last_seen_age_seconds": None}
+
+
+def _finished_item(name, **fields) -> Item:
+    done = {field: EnrichmentStatus.COMPLETE for field in ITEM_STEP_STATUS_FIELDS}
+    values = {"original_url": f"https://example.com/{name}", **done, **fields}
+    return Item.objects.create(**values)
+
+
+@pytest.mark.django_db
+def test_given_up_items_count_only_failed_steps_without_another_attempt() -> None:
+    failed = EnrichmentStatus.FAILED
+    exhausted = len(RETRY_DELAYS) + 1
+    audio = {"kind": ItemKind.PODCAST_EPISODE, "audio_url": "https://example.com/a.mp3"}
+    archived = {**audio, "archived_audio_path": "items/1/audio/source.mp3"}
+    video = {"kind": ItemKind.VIDEO, "original_url": "https://www.youtube.com/watch?v=abc"}
+    article = {"kind": ItemKind.ARTICLE, "long_summary": "Text"}
+    _finished_item("transcript", transcript_status=failed, **archived)
+    _finished_item("media", media_archive_status=failed, media_archive_retry_count=4, **audio)
+    _finished_item("speech", article_audio_status=failed, **article)
+    _finished_item("page", enrichment_status=failed)
+    _finished_item("summary", summary_status=failed, summary_retry_count=exhausted)
+    _finished_item("youtube", media_archive_status=failed, media_archive_retry_count=4, **video)
+    # Another attempt is due, nothing is left to do, or an operator holds the step.
+    _finished_item("retry", media_archive_status=failed, media_archive_retry_count=3, **audio)
+    _finished_item("later", enrichment_status=failed, enrichment_retry_at=NOW)
+    _finished_item(
+        "large",
+        transcript_status=failed,
+        media_archive_status=failed,
+        media_archive_retry_count=1,
+        **audio,
+    )
+    _finished_item("link", article_audio_status=failed, kind=ItemKind.LINK)
+    _finished_item("read", transcript_status=failed, transcript="Text", **archived)
+    _finished_item(
+        "held",
+        article_audio_status=failed,
+        article_audio_error=HOLD_ARTICLE_AUDIO_ERROR,
+        **article,
+    )
+
+    steps = processing_health_snapshot(now=NOW)["steps"]
+
+    assert {step: values["given_up_items"] for step, values in steps.items()} == dict.fromkeys(
+        ProcessingStep.values, 1
+    )
+
+
+@pytest.mark.django_db
+def test_accepting_given_up_steps_settles_them_and_keeps_the_error() -> None:
+    item = _finished_item(
+        "gone",
+        kind=ItemKind.PODCAST_EPISODE,
+        audio_url="https://example.com/gone.mp3",
+        media_archive_status=EnrichmentStatus.FAILED,
+        media_archive_retry_count=4,
+        media_archive_error="HTTP 404",
+        transcript_status=EnrichmentStatus.FAILED,
+    )
+
+    assert accept_given_up_steps(item) == ["media_archive", "transcript"]
+
+    item.refresh_from_db()
+    assert item.media_archive_status == item.transcript_status == EnrichmentStatus.COMPLETE
+    assert item.media_archive_error == "HTTP 404"
+    assert claim_pending_item() is None
+    steps = processing_health_snapshot()["steps"]
+    assert not any(values["given_up_items"] for values in steps.values())
+
+
+@pytest.mark.django_db
+def test_heartbeat_is_written_at_most_once_per_interval(monkeypatch) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr("archive.processing_health.monotonic", lambda: clock[0])
+    heartbeat = Heartbeat()
+    heartbeat.beat()
+    WorkerHeartbeat.objects.update(seen_at=NOW)
+    clock[0] += HEARTBEAT_INTERVAL_SECONDS - 1
+    heartbeat.beat()
+
+    worker = processing_health_snapshot(now=NOW + timedelta(hours=4))["worker"]
+    assert worker == {"last_seen_at": NOW.isoformat(), "last_seen_age_seconds": 4 * 3600}
+
+    clock[0] += 1
+    heartbeat.beat()
+    assert WorkerHeartbeat.objects.get().seen_at > NOW
+
+
+@pytest.mark.django_db
+def test_failed_heartbeat_does_not_reach_the_worker_and_is_tried_again(monkeypatch) -> None:
+    heartbeat = Heartbeat()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            WorkerHeartbeat.objects, "using", Mock(side_effect=DatabaseError("database is locked"))
+        )
+        heartbeat.beat()
+    heartbeat.beat()
+    assert WorkerHeartbeat.objects.count() == 1
 
 
 @pytest.mark.django_db(databases=["default", "secondary"], transaction=True)
@@ -105,11 +212,14 @@ def test_snapshot_uses_one_read_transaction_on_the_health_writer(settings, monke
         "failing_since": failure_at.isoformat(),
         "failing_for_seconds": 3600,
         "failing_items": 2,
+        "given_up_items": 0,
     }
     assert not reader.captured_queries
     sql = [query["sql"] for query in writer if query["sql"] != "BEGIN"]
     assert sql[0] == "BEGIN DEFERRED"
     assert [statement.split()[0] for statement in sql[1:]] == [
+        "SELECT",
+        "SELECT",
         "SELECT",
         "SELECT",
         "SELECT",
@@ -399,7 +509,7 @@ def test_health_endpoint_is_public_and_exposes_counts_only(client) -> None:
     assert response["Content-Type"] == "application/json"
     assert response["Cache-Control"] == "no-store"
     payload = response.json()
-    assert set(payload) == {"generated_at", "window_hours", "steps"}
+    assert set(payload) == {"generated_at", "window_hours", "worker", "steps"}
     assert set(payload["steps"]["media_archive_youtube"]) == STEP_KEYS
     assert payload["steps"]["media_archive_youtube"]["failures"] == 1
     assert payload["steps"]["media_archive_youtube"]["failing_items"] == 1
@@ -419,7 +529,7 @@ def test_health_endpoint_query_count_is_bounded(client, django_assert_num_querie
         for step in ProcessingStep.values:
             record_step_outcome(step, succeeded=False, item_id=item_id)
 
-    with django_assert_num_queries(3):
+    with django_assert_num_queries(5):
         assert client.get("/api/health/").status_code == 200
 
 

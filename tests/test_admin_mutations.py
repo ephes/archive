@@ -329,6 +329,33 @@ def test_admin_reprocess_requires_change_permission(client, django_user_model, c
 
 
 @pytest.mark.django_db(transaction=True)
+def test_admin_accepts_the_failed_steps_of_selected_items(client, editor_user):
+    client.force_login(editor_user)
+    items = [
+        Item.objects.create(
+            original_url=f"https://example.test/{name}.mp3",
+            audio_url=f"https://example.test/{name}.mp3",
+            kind=ItemKind.PODCAST_EPISODE,
+            enrichment_status=EnrichmentStatus.COMPLETE,
+            summary_status=EnrichmentStatus.COMPLETE,
+            transcript_status=EnrichmentStatus.FAILED,
+        )
+        for name in ("selected", "other")
+    ]
+
+    response = client.post(
+        reverse("admin:archive_item_changelist"),
+        {"action": "accept_selected_failures", "_selected_action": [items[0].pk]},
+        follow=True,
+    )
+
+    assert b"Accepted 1 failed step(s) of 1 item(s)" in response.content
+    for item in items:
+        item.refresh_from_db()
+    assert [item.transcript_status for item in items] == ["complete", "failed"]
+
+
+@pytest.mark.django_db(transaction=True)
 def test_admin_reprocess_pages_selected_ids_and_counts_disappeared(
     client, editor_user, monkeypatch
 ):

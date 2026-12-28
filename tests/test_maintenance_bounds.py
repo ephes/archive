@@ -99,8 +99,7 @@ from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 
 django.setup()
-from archive.models import ProcessingEvent, ProcessingFailureItem
-from archive.processing_health import processing_health_snapshot
+from archive.models import ProcessingEvent, ProcessingFailureItem, ProcessingStepState
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 OLD = NOW - timedelta(days=40)
 before = ("archive", "0017_seed_youtube_media_archive_success")
@@ -128,10 +127,8 @@ with patch.object(migration.timezone, "now", return_value=NOW):
 assert set(ProcessingFailureItem.objects.values_list("step", "item_id")) == {
     ("summary", 1), ("summary", 2)}
 assert ProcessingEvent.objects.count() == 1
-snapshot = processing_health_snapshot(NOW)["steps"]["summary"]
-assert snapshot["failing_items"] == 2
-assert snapshot["failing_since"] == OLD.isoformat()
-assert snapshot["failures"] == 1
+assert ProcessingEvent.objects.get().occurred_at == NOW
+assert ProcessingStepState.objects.get(step="summary").failing_since == OLD
 # Rolling back keeps distinct streak evidence without duplicating recent events.
 executor = MigrationExecutor(connection)
 executor.migrate([before])

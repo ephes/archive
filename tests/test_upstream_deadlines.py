@@ -2,11 +2,11 @@
 
 import subprocess
 import sys
-import time
 from pathlib import Path
 from urllib.request import Request
 
 import pytest
+from growing_budget import under_growing_budget
 from test_upstream_wire_contract import Response as JSONResponse
 
 from archive import transcription_api, transcription_sources, transcriptions, upstream_http
@@ -26,7 +26,8 @@ marker = Path(sys.argv[2])
 stage = sys.argv[3]
 def stall():
     marker.write_text(stage)
-    time.sleep(10)
+    time.sleep(float(sys.argv[4]))
+    marker.with_name('finished').touch()
 class Response:
     code = 200
     closed = False
@@ -48,32 +49,28 @@ raise SystemExit(ns['main']())
 """
     real_run = subprocess.run
 
-    def run(command, **kwargs):
-        assert command[-1] == str(helper)
-        return real_run(
-            [sys.executable, "-I", "-c", script, str(helper), str(marker), stage], **kwargs
-        )
+    # An exchange in this process would never reach the marker or contact DNS.
+    monkeypatch.setattr(
+        upstream_http, "build_opener", lambda *a: pytest.fail("exchange left the child process")
+    )
 
-    # Keep the pre-fix opener synthetic too, so the regression never contacts DNS.
-    from types import SimpleNamespace
+    def attempt(budget):
+        def run(command, **kwargs):
+            assert command[-1] == str(helper)
+            arguments = [str(helper), str(marker), stage, str(budget * 6)]
+            return real_run([sys.executable, "-I", "-c", script, *arguments], **kwargs)
 
-    def old_open(*args, **kwargs):
-        marker.write_text(stage)
-        time.sleep(0.7)
-        raise OSError("synthetic unbounded transport")
+        monkeypatch.setattr(subprocess, "run", run)
+        with pytest.raises(OSError, match="total timeout"):
+            with upstream_http.open_authenticated_url(
+                Request("https://api.test/", headers={"Authorization": "Bearer SYNTHETIC"}),
+                timeout=budget,
+            ):
+                pytest.fail("late response published")
+        assert not marker.with_name("finished").exists(), "the stalled exchange was not killed"
 
-    monkeypatch.setattr(upstream_http, "build_opener", lambda *a: SimpleNamespace(open=old_open))
-    monkeypatch.setattr(upstream_http, "subprocess", subprocess, raising=False)
-    monkeypatch.setattr(subprocess, "run", run)
-    start = time.monotonic()
-    with pytest.raises(OSError, match="total timeout"):
-        with upstream_http.open_authenticated_url(
-            Request("https://api.test/", headers={"Authorization": "Bearer SYNTHETIC"}),
-            timeout=0.5,
-        ):
-            pytest.fail("late response published")
+    under_growing_budget(attempt, reached=marker.exists)
     assert marker.read_text() == stage
-    assert time.monotonic() - start < 3
 
 
 @pytest.mark.parametrize("timing", ["in-time", "late", "expired"])
@@ -269,18 +266,18 @@ raise SystemExit(ns['main']())
         options = {"audio": True}
     if case in ("307", "500", "request-close-http"):
         with pytest.raises(HTTPError) as caught:
-            with upstream_http.open_authenticated_url(request, timeout=5, **options):
+            with upstream_http.open_authenticated_url(request, timeout=30, **options):
                 pytest.fail("HTTP error accepted")
         with caught.value as response:
             assert response.code == (503 if case == "request-close-http" else int(case))
             assert response.read() == b""
     elif case.startswith("duplicate-type"):
         with pytest.raises(OSError, match="ambiguous Content-Type"):
-            with upstream_http.open_authenticated_url(request, timeout=5, **options):
+            with upstream_http.open_authenticated_url(request, timeout=30, **options):
                 pytest.fail("ambiguous Content-Type accepted")
     elif case == "request-close-transport":
         with pytest.raises(OSError, match="^Upstream transport failed or response exceeded limit$"):
-            with upstream_http.open_authenticated_url(request, timeout=5, **options):
+            with upstream_http.open_authenticated_url(request, timeout=30, **options):
                 pytest.fail("transport failure accepted")
     elif case in (
         "limit",
@@ -290,10 +287,10 @@ raise SystemExit(ns['main']())
         "request-close-limit",
     ):
         with pytest.raises(OSError, match=("not MP3" if case == "wrong-type" else "exceeded")):
-            with upstream_http.open_authenticated_url(request, timeout=5, **options):
+            with upstream_http.open_authenticated_url(request, timeout=30, **options):
                 pytest.fail("invalid body accepted")
     else:
-        with upstream_http.open_authenticated_url(request, timeout=5, **options) as response:
+        with upstream_http.open_authenticated_url(request, timeout=30, **options) as response:
             assert response.read() == (b"x" * (9 * 1024 * 1024) if case == "media" else b"response")
             if case == "parameterized-type":
                 assert response.headers["Content-Type"] == 'audio/mpeg; name="speech.mp3"'

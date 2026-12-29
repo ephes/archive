@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from growing_budget import under_growing_budget
 
 from archive.media_archival import _extract_audio_with_ffmpeg
 
@@ -49,48 +50,57 @@ def _alive(pid):
 def test_ffmpeg_retires_owned_descendants(ending, pipes, tmp_path, settings):
     marker = tmp_path / "pid"
     ready = tmp_path / "ready"
-    child_code = (
-        "import signal,time; from pathlib import Path; "
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        f"Path({str(ready)!r}).touch(); time.sleep(10)"
-    )
+    survived = tmp_path / "survived"
     script = tmp_path / "wrapper"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import subprocess,sys,time\nfrom pathlib import Path\n"
-        f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], "
-        + ("" if pipes else "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, ")
-        + ")\n"
-        f"Path({str(marker)!r}).write_text(str(child.pid))\n"
-        f"while not Path({str(ready)!r}).exists(): time.sleep(.005)\n"
-        "Path(sys.argv[-1]).write_bytes(b'ID3')\n"
-        + ("time.sleep(10)\n" if ending == "timeout" else "")
-    )
-    script.chmod(0o700)
+
+    def write_wrapper(seconds):
+        child_code = (
+            "import signal,time; from pathlib import Path; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            f"Path({str(ready)!r}).touch(); time.sleep({seconds}); Path({str(survived)!r}).touch()"
+        )
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import subprocess,sys,time\nfrom pathlib import Path\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], "
+            + ("" if pipes else "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, ")
+            + ")\n"
+            f"Path({str(marker)!r}).write_text(str(child.pid))\n"
+            f"while not Path({str(ready)!r}).exists(): time.sleep(.005)\n"
+            "Path(sys.argv[-1]).write_bytes(b'ID3')\n"
+            + (f"time.sleep({seconds})\n" if ending == "timeout" else "")
+        )
+        script.chmod(0o700)
+
     settings.ARCHIVE_MEDIA_EXTRACTION_FFMPEG_BIN = str(script)
-    started = monotonic()
+
+    def expect_timeout(budget):
+        write_wrapper(seconds=budget * 6)
+        with pytest.raises(RuntimeError, match="timed out"):
+            _extract_audio_with_ffmpeg(
+                source_path=tmp_path / "source", output_path=tmp_path / "out", timeout=budget
+            )
+
     try:
         if ending == "timeout":
-            with pytest.raises(RuntimeError, match="timed out"):
-                _extract_audio_with_ffmpeg(
-                    source_path=tmp_path / "source", output_path=tmp_path / "out", timeout=0.5
-                )
+            under_growing_budget(expect_timeout, reached=ready.exists)
         else:
+            write_wrapper(seconds=10)
             _extract_audio_with_ffmpeg(
-                source_path=tmp_path / "source", output_path=tmp_path / "out", timeout=2
+                source_path=tmp_path / "source", output_path=tmp_path / "out", timeout=30
             )
         pid = int(marker.read_text())
-        deadline = monotonic() + 1
+        deadline = monotonic() + 5  # Killed already; only the system's reaping is awaited.
         while _alive(pid) and monotonic() < deadline:
             sleep(0.01)
         assert not _alive(pid)
-        assert monotonic() - started < 3
+        assert not survived.exists(), "the descendant ran to its own end"
         # Independent follow-up extraction remains usable after cleanup.
         script.write_text(
             f"#!{sys.executable}\nimport sys\nopen(sys.argv[-1], 'wb').write(b'ID3')\n"
         )
         _extract_audio_with_ffmpeg(
-            source_path=tmp_path / "source", output_path=tmp_path / "next", timeout=1
+            source_path=tmp_path / "source", output_path=tmp_path / "next", timeout=30
         )
         assert (tmp_path / "next").read_bytes() == b"ID3"
     finally:
@@ -109,9 +119,9 @@ def test_diagnostic_budget_counts_each_stream_independently(excess, monkeypatch)
     if excess:
         code += f"sys.{excess}.buffer.write(b'z');"
         with pytest.raises(media_process.MediaProcessError, match="diagnostic limit"):
-            media_process.run_media_command([sys.executable, "-I", "-c", code], timeout=2)
+            media_process.run_media_command([sys.executable, "-I", "-c", code], timeout=30)
     else:
-        media_process.run_media_command([sys.executable, "-I", "-c", code], timeout=2)
+        media_process.run_media_command([sys.executable, "-I", "-c", code], timeout=30)
 
 
 def test_cleanup_failure_keeps_primary_extraction_error(monkeypatch):
@@ -125,7 +135,7 @@ def test_cleanup_failure_keeps_primary_extraction_error(monkeypatch):
 
     monkeypatch.setattr(media_process, "_retire_process_group", fail_after_cleanup)
     with pytest.raises(media_process.MediaProcessError, match="^failed") as caught:
-        media_process.run_media_command([sys.executable, "-I", "-c", "exit(1)"], timeout=2)
+        media_process.run_media_command([sys.executable, "-I", "-c", "exit(1)"], timeout=30)
     assert str(caught.value) == "failed"
     assert caught.value.__notes__ == ["Media process cleanup failed"]
 
@@ -237,12 +247,16 @@ def test_retirement_attempts_remaining_actions_after_cleanup_error(stage, error_
         if (stage, sig) in (("term", signal.SIGTERM), ("kill", signal.SIGKILL)):
             raise error
 
-    def pause(_):
+    clock = [0.0]
+
+    def pause(seconds):
+        clock[0] += seconds
         events.append("grace")
         if stage == "grace":
             raise error
 
     monkeypatch.setattr(media_process.os, "killpg", signal_group)
+    monkeypatch.setattr(media_process, "monotonic", lambda: clock[0])
     monkeypatch.setattr(media_process, "sleep", pause)
     with pytest.raises(error_type) as caught:
         media_process._retire_process_group(Process())
@@ -547,7 +561,11 @@ def test_failed_retirement_is_retried_once_in_cleanup(retry_fails, monkeypatch):
     monkeypatch.setattr(media_process.subprocess, "Popen", Process)
     monkeypatch.setattr(media_process, "_leader_has_exited", lambda _: True)
     monkeypatch.setattr(media_process.os, "killpg", lambda pid, sig: events.append(sig))
-    monkeypatch.setattr(media_process, "sleep", lambda _: None)
+    clock = [0.0]
+    monkeypatch.setattr(media_process, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        media_process, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
     with pytest.raises(media_process.MediaProcessError) as caught:
         media_process.run_media_command(["synthetic"], timeout=2)
     assert str(caught.value) == "process cleanup failed"

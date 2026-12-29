@@ -618,9 +618,10 @@ for step in steps:
     events = Event.objects.using("secondary").filter(
         step=step, succeeded=False, occurred_at__gte=since).exclude(item_id=None)
     assert set(events.values_list("item_id", flat=True)) == set(range(1, count + 1))
-    for n in range(1, count + 1):
-        times = list(events.filter(item_id=n).values_list("occurred_at", flat=True))
-        assert times == ([now, now] if n % 3 == 0 else [since])
+    times = {}
+    for item_id, occurred_at in events.order_by("pk").values_list("item_id", "occurred_at"):
+        times.setdefault(item_id, []).append(occurred_at)
+    assert times == {n: [now, now] if n % 3 == 0 else [since] for n in range(1, count + 1)}
     assert State.objects.using("secondary").get(step=step).failing_since == since
 assert not Event.objects.using("secondary").filter(step="transcript").exists()
 assert list(Event.objects.using("secondary").filter(

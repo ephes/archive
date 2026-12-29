@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from urllib.request import Request
 
 import pytest
+from growing_budget import under_growing_budget
 
 from archive import media_archival, remote_fetch, safe_fetch, summaries, video_page_download
 from archive.media_archival import MediaArchivalError, archive_item_audio
@@ -62,7 +63,9 @@ def server(monkeypatch):
                 pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     yield SimpleNamespace(
         url=f"http://127.0.0.1:{httpd.server_port}",
@@ -196,13 +199,15 @@ def _stall(server, content_type):
     return reply
 
 
-def _drip(server, step):
+def _drip(server, step, content_type="audio/mpeg", finished=None):
     def reply(handler):
         handler.send_response(200)
-        handler.send_header("Content-Type", "text/html" if step > 0.2 else "audio/mpeg")
+        handler.send_header("Content-Type", content_type)
         handler.send_header("Content-Length", "20")
         handler.end_headers()
-        for _ in range(20):
+        for sent in range(20):
+            if sent == 19 and finished is not None:
+                finished.append(handler.path)
             handler.wfile.write(b"x")
             handler.wfile.flush()
             if server.closing.wait(step):
@@ -226,7 +231,7 @@ def test_silent_media_server_ends_the_download_long_before_the_budget(server, mo
 @pytest.mark.django_db
 def test_slow_but_steady_media_server_may_outlast_the_stall_limit(server, monkeypatch):
     monkeypatch.setattr(remote_fetch, "MEDIA_STALL_TIMEOUT_SECONDS", 1)
-    server.replies["/a.mp3"] = _drip(server, 0.1)
+    server.replies["/a.mp3"] = _drip(server, 0.07)
 
     assert archive_item_audio(_podcast(f"{server.url}/a.mp3"), timeout=25).size_bytes == 20
 
@@ -335,13 +340,16 @@ def test_specific_foreign_type_is_not_overruled_by_the_requested_file_name(serve
 
 
 def test_summary_source_has_one_total_time_limit(server):
-    server.replies["/slow"] = _drip(server, 0.5)
-    started = time.monotonic()
+    finished: list[str] = []
 
-    with pytest.raises(SummaryGenerationError, match="exceeded the total timeout"):
-        extract_summary_source_from_url(f"{server.url}/slow", timeout=2)
+    def attempt(budget):
+        # Every pause is well within the limit, the whole page takes five times as long.
+        server.replies["/slow"] = _drip(server, budget / 4, "text/html", finished)
+        with pytest.raises(SummaryGenerationError, match="exceeded the total timeout"):
+            extract_summary_source_from_url(f"{server.url}/slow", timeout=budget)
+        assert not finished, "the page was not cut off at the time limit"
 
-    assert time.monotonic() - started < 6
+    under_growing_budget(attempt, reached=lambda: bool(server.seen))
 
 
 @pytest.mark.parametrize("declared", ["audio/mpeg", "video/mp4", "application/octet-stream"])

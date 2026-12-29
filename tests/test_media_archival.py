@@ -558,32 +558,45 @@ def test_extraction_limits_preserve_previous_media(
 @pytest.mark.parametrize("phase", ["download", "postprocess"])
 def test_video_page_download_enforces_elapsed_deadline(phase, monkeypatch, tmp_path):
     import sys
-    from time import monotonic
+
+    from growing_budget import under_growing_budget
 
     from archive.services import enrich_item_media_archive
 
     script = tmp_path / "slow-downloader.py"
-    script.write_text(
-        "import json,sys,time\nfrom pathlib import Path\n"
-        "request=json.load(sys.stdin)\n"
-        "path=Path(request['options']['outtmpl'].replace('%(ext)s', 'mp3'))\n"
-        + ("path.write_bytes(b'ID3')\n" if phase == "postprocess" else "")
-        + "while True:\n time.sleep(.01)\n sys.stdout.write('progress\\n')\n sys.stdout.flush()\n"
-    )
+    reached, finished = tmp_path / "reached", tmp_path / "finished"
+
+    def write_downloader(seconds):
+        script.write_text(
+            "import json,sys,time\nfrom pathlib import Path\n"
+            "request=json.load(sys.stdin)\n"
+            "path=Path(request['options']['outtmpl'].replace('%(ext)s', 'mp3'))\n"
+            + ("path.write_bytes(b'ID3')\n" if phase == "postprocess" else "")
+            + f"Path({str(reached)!r}).touch()\n"
+            f"end = time.monotonic() + {seconds}\n"
+            "while time.monotonic() < end:\n"
+            " time.sleep(.01)\n sys.stdout.write('progress\\n')\n sys.stdout.flush()\n"
+            f"Path({str(finished)!r}).touch()\n"
+        )
+
     monkeypatch.setattr(
         "archive.media_archival._video_page_download_command",
         lambda: [sys.executable, "-I", str(script)],
     )
-    item = Item.objects.create(original_url="https://youtu.be/demo123", kind=ItemKind.VIDEO)
-    started = monotonic()
-    assert not enrich_item_media_archive(item=item, timeout=0.2)
-    assert monotonic() - started < 1
-    assert not list(iter_archive_media_object_names())
-    assert not PendingArchiveMediaUpload.objects.exists()
-    item.refresh_from_db()
-    assert not item.archived_audio_path
-    assert item.media_archive_error == "Video page download timed out"
-    assert item.media_archive_retry_count == 1 and item.media_archive_retry_at is not None
+
+    def attempt(budget):
+        write_downloader(seconds=budget * 6)
+        item = Item.objects.create(original_url="https://youtu.be/demo123", kind=ItemKind.VIDEO)
+        assert not enrich_item_media_archive(item=item, timeout=budget)
+        assert not finished.exists(), "the download was not killed at the deadline"
+        assert not list(iter_archive_media_object_names())
+        assert not PendingArchiveMediaUpload.objects.exists()
+        item.refresh_from_db()
+        assert not item.archived_audio_path
+        assert item.media_archive_error == "Video page download timed out"
+        assert item.media_archive_retry_count == 1 and item.media_archive_retry_at is not None
+
+    under_growing_budget(attempt, reached=reached.exists)
 
 
 @pytest.mark.django_db
@@ -629,10 +642,10 @@ def test_real_ffmpeg_synthetic_audio_respects_output_ceiling(limited, settings, 
     output = tmp_path / "out.mp3"
     if limited:
         with pytest.raises(MediaArchivalError, match="configured output limit"):
-            _extract_audio_with_ffmpeg(source_path=source, output_path=output, timeout=5)
+            _extract_audio_with_ffmpeg(source_path=source, output_path=output, timeout=30)
         assert 0 < output.stat().st_size < 64 * 1024
     else:
-        _extract_audio_with_ffmpeg(source_path=source, output_path=output, timeout=5)
+        _extract_audio_with_ffmpeg(source_path=source, output_path=output, timeout=30)
         assert 0 < output.stat().st_size < settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES
 
 

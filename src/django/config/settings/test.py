@@ -16,6 +16,11 @@ ARCHIVE_ARTICLE_AUDIO_API_KEY = ""
 ARCHIVE_SUMMARY_API_BASE = "http://api.invalid/v1"
 ARCHIVE_TRANSCRIPTION_API_BASE = "http://api.invalid/v1"
 ARCHIVE_ARTICLE_AUDIO_API_BASE = "http://api.invalid/v1"
+# Slow hashing protects real passwords; here it only cost time in every test with a user.
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.MD5PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+]
 MIDDLEWARE = [  # noqa: F405
     middleware
     for middleware in MIDDLEWARE  # noqa: F405

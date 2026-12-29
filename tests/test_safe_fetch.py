@@ -55,7 +55,9 @@ class _Handler(BaseHTTPRequestHandler):
 def loopback_server():
     _Handler.hits = []
     server = HTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
@@ -201,14 +203,14 @@ def test_redirects_within_the_limit_are_followed(loopback_server, monkeypatch):
 def test_metadata_fetch_refuses_internal_page(loopback_server, monkeypatch):
     monkeypatch.delenv("ARCHIVE_FETCH_PRIVATE_HOSTS", raising=False)
     with pytest.raises(MetadataExtractionError, match="non-public network address"):
-        extract_metadata_from_url(loopback_server + "/", timeout=2)
+        extract_metadata_from_url(loopback_server + "/", timeout=30)
     assert _Handler.hits == []
 
 
 def test_summary_source_fetch_refuses_internal_page(loopback_server, monkeypatch):
     monkeypatch.delenv("ARCHIVE_FETCH_PRIVATE_HOSTS", raising=False)
     with pytest.raises(SummaryGenerationError, match="blocked destination: Host resolved"):
-        extract_summary_source_from_url(loopback_server + "/", timeout=2)
+        extract_summary_source_from_url(loopback_server + "/", timeout=30)
     assert _Handler.hits == []
 
 

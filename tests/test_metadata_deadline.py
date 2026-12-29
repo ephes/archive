@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
+from growing_budget import under_growing_budget
 
 from archive import metadata, remote_fetch
 
@@ -15,7 +15,7 @@ def test_metadata_whole_transfer_deadline_kills_stalled_fetch(monkeypatch, tmp_p
     marker = tmp_path / "entered"
     helper = Path(metadata.__file__).with_name("direct_media_download.py")
     # Run the actual downloader and guarded DNS connector in a disposable child,
-    # substituting only a stalled resolver or an endless synthetic HTML body.
+    # substituting only a stalled resolver or a synthetic HTML body that far outlasts it.
     script = """
 import runpy, sys, time
 from email.message import Message
@@ -25,10 +25,14 @@ namespace = runpy.run_path(sys.argv[1])
 load = namespace['_load_safe_fetch']
 guard = load()
 marker = Path(sys.argv[2])
+finished = marker.with_name('finished')
+stall_s = float(sys.argv[4])
+started = time.monotonic()
 if sys.argv[3] == 'dns':
     def resolve(*args):
         marker.write_text('dns')
-        time.sleep(5)
+        time.sleep(stall_s)
+        finished.touch()
         return []
     guard.resolve_host = resolve
 else:
@@ -41,30 +45,26 @@ else:
         def read(self, n):
             if not marker.exists(): marker.write_text('body')
             time.sleep(0.02)
-            return b'x'
+            if time.monotonic() - started < stall_s: return b'x'
+            finished.touch()
+            return b''
     guard.open_public_url = lambda *args, **kwargs: Response()
 namespace['main'].__globals__['_load_safe_fetch'] = lambda: guard
 raise SystemExit(namespace['main']())
 """
 
-    def run_download(command, **kwargs):
-        assert command[-1] == str(helper)
-        return subprocess.run(
-            [sys.executable, "-I", "-c", script, str(helper), str(marker), stage], **kwargs
-        )
+    def attempt(budget):
+        def run_download(command, **kwargs):
+            assert command[-1] == str(helper)
+            arguments = [str(helper), str(marker), stage, str(budget * 6)]
+            return subprocess.run([sys.executable, "-I", "-c", script, *arguments], **kwargs)
 
-    # The pre-fix implementation blocks here and never enforces a total deadline.
-    def old_open(*args, **kwargs):
-        marker.write_text(stage)
-        time.sleep(1.2)
-        raise OSError("synthetic late failure")
+        monkeypatch.setattr(remote_fetch, "run_download", run_download)
+        with pytest.raises(remote_fetch.MetadataExtractionError, match="total timeout"):
+            metadata.extract_metadata_from_url("https://example.test/page", timeout=budget)
+        assert not marker.with_name("finished").exists(), "the stalled fetch was not killed"
 
-    monkeypatch.setattr(remote_fetch, "run_download", run_download, raising=False)
-    monkeypatch.setattr(metadata, "open_public_url", old_open, raising=False)
-    started = time.monotonic()
-    with pytest.raises(remote_fetch.MetadataExtractionError, match="total timeout"):
-        metadata.extract_metadata_from_url("https://example.test/page", timeout=1)
-    assert time.monotonic() - started < 3
+    under_growing_budget(attempt, reached=marker.exists)
     assert marker.read_text() == stage
 
 
@@ -157,7 +157,7 @@ raise SystemExit(namespace['main']())
 
     monkeypatch.setattr(remote_fetch, "run_download", run_download)
     if outcome == "success":
-        result = metadata.extract_metadata_from_url("https://example.test/page", timeout=3)
+        result = metadata.extract_metadata_from_url("https://example.test/page", timeout=30)
         assert result.title == "Grüße"
         assert result.audio_url == "https://example.test/episode.mp3"
         assert seen == [0]
@@ -168,6 +168,6 @@ raise SystemExit(namespace['main']())
             else "Could not fetch metadata: synthetic DNS failure"
         )
         with pytest.raises(remote_fetch.MetadataExtractionError) as exc:
-            metadata.extract_metadata_from_url("https://example.test/page", timeout=3)
+            metadata.extract_metadata_from_url("https://example.test/page", timeout=30)
         assert str(exc.value) == message
         assert seen == [1]

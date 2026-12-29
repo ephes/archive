@@ -64,7 +64,9 @@ def test_unchanged_password_is_not_rehashed(monkeypatch):
     assert "Updated admin user 'owner' (password unchanged)" in out
 
 
-def test_matching_password_with_outdated_hash_is_not_upgraded(monkeypatch):
+def test_matching_password_with_outdated_hash_is_not_upgraded(monkeypatch, settings):
+    # As in production, where only the iteration count is outdated.
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.PBKDF2PasswordHasher"]
     user = get_user_model().objects.create_user(username="owner", is_staff=True)
     user.password = PBKDF2PasswordHasher().encode("env-secret", "fixedsalt", iterations=1000)
     user.save()

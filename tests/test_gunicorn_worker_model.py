@@ -97,24 +97,32 @@ def _gunicorn(*extra_args: str, env: dict[str, str] | None = None):
 
 
 @pytest.fixture
-def server():
-    with _gunicorn() as port:
+def server(tmp_path):
+    with _gunicorn(env={"PROBE_CONTROL_DIR": str(tmp_path)}) as port:
         yield port
 
 
-def test_slow_response_neither_blocks_other_requests_nor_is_cut_at_worker_timeout(server):
+def test_slow_response_neither_blocks_other_requests_nor_is_cut_at_worker_timeout(server, tmp_path):
     port = server
     with ThreadPoolExecutor(max_workers=1) as pool:
         slow = pool.submit(_get, port, "/slow", 30)
-        time.sleep(0.5)
-        status, data, elapsed = _get(port, "/fast", timeout=30)
-        assert (status, data) == (200, b"ok")
-        assert elapsed < 2.0, f"a concurrent request waited {elapsed:.1f}s for the slow one"
-        slow_status, slow_body, slow_elapsed = slow.result(timeout=30)
+        try:
+            deadline = time.monotonic() + 20
+            while not (tmp_path / "started").exists():
+                assert time.monotonic() < deadline, "the slow response never started"
+                time.sleep(0.01)
+            streaming_since = time.monotonic()
+            status, data, _ = _get(port, "/fast", timeout=30)
+            assert (status, data) == (200, b"ok")
+            # The slow one ends only when released below, so the fast one did not wait for it.
+            assert not slow.done(), "the slow response ended before its release"
+            # Outlast the worker timeout and the arbiter's check once per second.
+            time.sleep(max(0, streaming_since + WORKER_TIMEOUT_S + 1.5 - time.monotonic()))
+        finally:
+            (tmp_path / "release").touch()
+        slow_status, slow_body, _ = slow.result(timeout=30)
     assert slow_status == 200
-    # Streams for about 5 s, longer than the 2 s worker timeout, and arrives complete.
-    assert slow_elapsed > WORKER_TIMEOUT_S
-    assert len(slow_body) == 10 * 1024
+    assert slow_body.endswith(b"complete"), "the slow response was cut off"
 
 
 def test_connections_close_after_each_response_like_the_sync_worker(server):

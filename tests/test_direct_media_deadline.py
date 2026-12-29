@@ -17,15 +17,51 @@ from urllib.request import Request
 
 import pytest
 from django.core.files.storage import storages
+from growing_budget import under_growing_budget
 
 from archive import direct_media_download, media_archival, metadata, remote_fetch
 from archive.media_archival import MediaArchivalError, archive_item_audio
 from archive.media_storage import iter_archive_media_object_names
 from archive.models import Item, ItemKind
 
+# A slow answer takes nine budgets and a redirect chain more than two, but each single step
+# stays well within one budget.
+SLOW_STEPS = 90
+REDIRECTS = 5
+
 
 @pytest.fixture
-def media_server(monkeypatch):
+def pace():
+    """The slow answers' rhythm and what the server saw of them.
+
+    ``requests``: paths asked for; ``steps``: slow steps begun; ``finished``: slow answers
+    that reached their end.
+    """
+
+    def start(budget):
+        pace.budget = budget
+        pace.requests.clear()
+        pace.steps.clear()
+
+    def assert_cut_off():
+        assert not pace.finished, "the download was not cut off at the deadline"
+        # A busy machine only lowers the number of steps, ten per budget.
+        assert len(pace.steps) < 30, "the download went on long after the deadline"
+        assert len(pace.requests) == len(set(pace.requests)), "the download started again"
+
+    pace = SimpleNamespace(
+        budget=1.0,
+        requests=[],
+        steps=[],
+        finished=[],
+        start=start,
+        assert_cut_off=assert_cut_off,
+    )
+    return pace
+
+
+@pytest.fixture
+def media_server(monkeypatch, pace):
     # The test server listens on loopback, which the fetch guard refuses by default.
     monkeypatch.setenv("ARCHIVE_FETCH_PRIVATE_HOSTS", "127.0.0.1")
 
@@ -33,25 +69,36 @@ def media_server(monkeypatch):
         def log_message(self, *args):
             pass
 
+        def _trickle(self, piece):
+            for _ in range(SLOW_STEPS):
+                self.wfile.write(piece)
+                self.wfile.flush()
+                pace.steps.append(self.path)
+                time.sleep(pace.budget * 0.1)
+
         def do_GET(self):
+            pace.requests.append(self.path)
             try:
                 if self.path.startswith("/missing"):
                     self.send_error(404)
                     return
                 if self.path.startswith("/redirect"):
-                    time.sleep(0.4)
+                    pace.steps.append(self.path)
+                    time.sleep(pace.budget * 0.4)
+                    if len(self.path) >= len("/redirect.mp3" + "?hop" * REDIRECTS):
+                        pace.finished.append(self.path)
+                        self.send_error(404)
+                        return
                     self.send_response(302)
-                    self.send_header("Location", "/redirect.mp3")
+                    self.send_header("Location", self.path + "?hop")
                     self.end_headers()
                     return
                 if self.path.startswith("/headers"):
                     self.wfile.write(b"HTTP/1.0 200 OK\r\n")
-                    for _ in range(20):
-                        self.wfile.write(b"X-Test: trickle\r\n")
-                        self.wfile.flush()
-                        time.sleep(0.15)
+                    self._trickle(b"X-Test: trickle\r\n")
                     self.wfile.write(b"Content-Type: audio/mpeg\r\n\r\n")
                     self.wfile.write(b"audio")
+                    pace.finished.append(self.path)
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
@@ -59,15 +106,15 @@ def media_server(monkeypatch):
                 if self.path.startswith("/fast"):
                     self.wfile.write(b"fast audio")
                 else:
-                    for _ in range(20):
-                        self.wfile.write(b"x")
-                        self.wfile.flush()
-                        time.sleep(0.15)
+                    self._trickle(b"x")
+                    pace.finished.append(self.path)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
@@ -96,17 +143,21 @@ def isolated_storage(settings, tmp_path):
         ("/headers.mp3", ItemKind.PODCAST_EPISODE),
     ],
 )
-def test_direct_download_has_total_deadline(media_server, path, kind, monkeypatch, tmp_path):
+def test_direct_download_has_total_deadline(media_server, pace, path, kind, monkeypatch, tmp_path):
     for module in ("media_archival", "remote_fetch"):
         monkeypatch.setattr(
             f"archive.{module}.TemporaryDirectory",
             partial(tempfile.TemporaryDirectory, dir=tmp_path),
         )
     item = Item.objects.create(original_url=media_server + path, kind=kind)
-    started = time.monotonic()
-    with pytest.raises(MediaArchivalError, match="elapsed download budget"):
-        archive_item_audio(item, timeout=1)
-    assert time.monotonic() - started < 1.8
+
+    def attempt(budget):
+        pace.start(budget)
+        with pytest.raises(MediaArchivalError, match="elapsed download budget"):
+            archive_item_audio(item, timeout=budget)
+        pace.assert_cut_off()
+
+    under_growing_budget(attempt, reached=lambda: len(pace.steps) >= 2)
     assert not list(tmp_path.glob("archive-*"))
     assert not list(iter_archive_media_object_names())
 
@@ -116,7 +167,7 @@ def test_fast_direct_download_is_archived(media_server):
     item = Item.objects.create(
         original_url=media_server + "/fast.mp3", kind=ItemKind.PODCAST_EPISODE
     )
-    audio = archive_item_audio(item, timeout=2)
+    audio = archive_item_audio(item, timeout=30)
     with storages["archive_media"].open(audio.object_name) as source:
         assert source.read() == b"fast audio"
 
@@ -128,7 +179,7 @@ def test_real_download_byte_limit_still_applies(media_server, settings):
         original_url=media_server + "/fast.mp3", kind=ItemKind.PODCAST_EPISODE
     )
     with pytest.raises(MediaArchivalError, match="3-byte archive limit"):
-        archive_item_audio(item, timeout=2)
+        archive_item_audio(item, timeout=30)
     assert not list(iter_archive_media_object_names())
 
 
@@ -146,7 +197,7 @@ def test_child_crash_reports_exit_code_and_diagnostic(monkeypatch, returncode, s
         kind=ItemKind.PODCAST_EPISODE,
     )
     with pytest.raises(MediaArchivalError, match=f"code {returncode}.*child failed"):
-        archive_item_audio(item, timeout=2)
+        archive_item_audio(item, timeout=30)
     assert not list(iter_archive_media_object_names())
 
 
@@ -157,7 +208,7 @@ def test_http_failure_is_an_archival_error(media_server):
         kind=ItemKind.PODCAST_EPISODE,
     )
     with pytest.raises(MediaArchivalError, match="HTTP Error 404"):
-        archive_item_audio(item, timeout=2)
+        archive_item_audio(item, timeout=30)
     assert not list(iter_archive_media_object_names())
 
 
@@ -168,14 +219,14 @@ def test_direct_download_refuses_loopback_source_by_default(media_server, monkey
         original_url=media_server + "/fast.mp3", kind=ItemKind.PODCAST_EPISODE
     )
     with pytest.raises(MediaArchivalError, match="non-public network address"):
-        archive_item_audio(item, timeout=2)
+        archive_item_audio(item, timeout=30)
     assert not list(iter_archive_media_object_names())
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["/trickle.mp3", "/headers.mp3", "/redirect.mp3"])
 def test_remote_transcription_source_obeys_pipeline_deadline(
-    media_server, path, monkeypatch, settings, tmp_path
+    media_server, pace, path, monkeypatch, settings, tmp_path
 ):
     from archive.transcription_sources import TranscriptionGenerationError
     from archive.transcriptions import generate_item_transcript
@@ -194,10 +245,14 @@ def test_remote_transcription_source_obeys_pipeline_deadline(
         audio_url=media_server + path,
         kind=ItemKind.PODCAST_EPISODE,
     )
-    started = time.monotonic()
-    with pytest.raises(TranscriptionGenerationError, match="elapsed download budget"):
-        generate_item_transcript(item, timeout=1)
-    assert time.monotonic() - started < 1.8
+
+    def attempt(budget):
+        pace.start(budget)
+        with pytest.raises(TranscriptionGenerationError, match="elapsed download budget"):
+            generate_item_transcript(item, timeout=budget)
+        pace.assert_cut_off()
+
+    under_growing_budget(attempt, reached=lambda: len(pace.steps) >= 2)
     assert not list(tmp_path.glob("archive-*"))
 
 
@@ -218,7 +273,7 @@ def test_remote_transcription_source_size_limit_uses_transcription_message(
     with pytest.raises(
         transcription_sources.TranscriptionGenerationError, match="transcription limit"
     ):
-        tr.generate_item_transcript(item, timeout=2)
+        tr.generate_item_transcript(item, timeout=30)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -235,7 +290,7 @@ def test_fast_remote_transcription_source_is_loaded(media_server, monkeypatch, s
         audio_url=media_server + "/fast.mp3",
         kind=ItemKind.PODCAST_EPISODE,
     )
-    assert tr.generate_item_transcript(item, timeout=2) == "words"
+    assert tr.generate_item_transcript(item, timeout=30) == "words"
     assert seen[0].payload == b"fast audio"
     assert seen[0].content_type == "audio/mpeg"
 
@@ -252,7 +307,7 @@ def test_remote_transcription_failure_keeps_fixed_diagnostic(media_server, setti
         kind=ItemKind.PODCAST_EPISODE,
     )
     with pytest.raises(TranscriptionGenerationError) as caught:
-        generate_item_transcript(item, timeout=2)
+        generate_item_transcript(item, timeout=30)
     assert str(caught.value) == "Media download failed: HTTP 404"
 
 
@@ -385,7 +440,7 @@ raise SystemExit(main())
         MediaArchivalError, match="^Media download failed: synthetic response close"
     ):
         with media_archival.open_remote_media(
-            Request("https://example.test/audio.mp3"), timeout=5, max_bytes=32
+            Request("https://example.test/audio.mp3"), timeout=30, max_bytes=32
         ):
             pytest.fail("download published despite a failed response close")
     assert len(staged) == 1

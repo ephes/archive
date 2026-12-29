@@ -831,28 +831,43 @@ def test_text_page_is_not_archived_as_audio(
 
 
 HANGING_STORAGE_SCRIPT = """
-import socket, time
+import socket
 import django
 django.setup()
+from botocore.config import Config
+from django.conf import settings
 from django.core.files.storage import storages
 from django.core.management import call_command
 from archive.media_storage import delete_unreferenced_archive_media_paths
 
 call_command("migrate", verbosity=0)
 silent = socket.create_server(("127.0.0.1", PORT))  # accepts, never answers
-started = time.monotonic()
+locked, normal = storages["archive_media_locked"], storages["archive_media"]
+assert (locked.bucket_name, locked.endpoint_url) == (normal.bucket_name, normal.endpoint_url)
+assert locked.client_config.s3 == normal.client_config.s3 == {"addressing_style": "path"}
+assert normal.client_config.read_timeout == 60
+# One request must end before writers waiting for the lock give up. The configured limits
+# prove that without the clock; the request itself then runs with a shorter one.
+limits = locked.client_config
+busy_timeout = settings.DATABASES["default"]["OPTIONS"]["timeout"]
+assert limits.connect_timeout + limits.read_timeout < busy_timeout, limits
+locked.client_config = limits.merge(Config(read_timeout=0.3))
 try:
     delete_unreferenced_archive_media_paths(("items/1/audio/x.mp3",), owns_reservation=True)
 except Exception as exc:
     assert "Timeout" in type(exc).__name__, repr(exc)
 else:
     raise AssertionError("the storage never answered")
-# Writers waiting for the lock give up after five seconds.
-assert time.monotonic() - started < 4.5, time.monotonic() - started
-locked, normal = storages["archive_media_locked"], storages["archive_media"]
-assert (locked.bucket_name, locked.endpoint_url) == (normal.bucket_name, normal.endpoint_url)
-assert locked.client_config.s3 == normal.client_config.s3 == {"addressing_style": "path"}
-assert normal.client_config.read_timeout == 60
+# A single attempt: every retry would have opened another connection.
+silent.setblocking(False)
+connections = 0
+while True:
+    try:
+        silent.accept()
+    except BlockingIOError:
+        break
+    connections += 1
+assert connections == 1, connections
 """
 
 

@@ -458,6 +458,10 @@ just check
 just dev
 ```
 
+Tests of a deadline must not depend on how busy the machine is: give the work under test a
+small budget through `tests/growing_budget.py` and prove the cut-off by what the stalled
+side never got to do, not with a stopwatch. A budget that is not under test should be ample.
+
 `just check` runs lint, type checks and tests. `just audit` runs the same frozen
 runtime and all-development-groups audit as CI, using pinned `pip-audit==2.10.1`:
 

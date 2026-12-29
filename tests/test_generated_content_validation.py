@@ -5,7 +5,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import storages
-from test_direct_media_deadline import media_server  # noqa: F401
+from growing_budget import under_growing_budget
+from test_direct_media_deadline import media_server, pace  # noqa: F401
 
 from archive import article_audio, summaries, upstream_http
 from archive.models import EnrichmentStatus, Item, ItemKind, PendingArchiveMediaUpload
@@ -81,9 +82,10 @@ def test_bad_summary_never_publishes_and_retries(monkeypatch):
 @pytest.mark.django_db(transaction=True)
 def test_article_copy_timeout_discards_temporary_and_preserves_media(
     media_server,  # noqa: F811
+    pace,  # noqa: F811
     settings,
     tmp_path,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     settings.ARCHIVE_ARTICLE_AUDIO_API_BASE = media_server
     settings.ARCHIVE_ARTICLE_AUDIO_API_KEY = "synthetic"
@@ -103,8 +105,14 @@ def test_article_copy_timeout_discards_temporary_and_preserves_media(
     monkeypatch.setattr(
         upstream_http, "TemporaryDirectory", partial(TemporaryDirectory, dir=tmp_path)
     )
-    with pytest.raises(article_audio.ArticleAudioGenerationError, match="total timeout"):
-        article_audio.store_generated_article_audio(item, timeout=0.5)
+
+    def attempt(budget):
+        pace.start(budget)
+        with pytest.raises(article_audio.ArticleAudioGenerationError, match="total timeout"):
+            article_audio.store_generated_article_audio(item, timeout=budget)
+        pace.assert_cut_off()
+
+    under_growing_budget(attempt, reached=lambda: len(pace.steps) >= 2)
     item.refresh_from_db()
     assert not item.article_audio_file
     assert item.article_audio_artifact_path == "/trickle.mp3"

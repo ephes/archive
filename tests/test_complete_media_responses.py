@@ -182,7 +182,7 @@ def test_public_oversized_declared_length_is_refused_before_read(synthetic_publi
     request = Request("https://example.test/audio.mp3")
 
     with pytest.raises(remote_fetch.MediaSizeLimitError, match="3-byte archive limit"):
-        with media_archival.open_remote_media(request, timeout=2, max_bytes=3):
+        with media_archival.open_remote_media(request, timeout=30, max_bytes=3):
             pytest.fail("oversized download must not be opened")
 
     result, path = exchanges[0]
@@ -198,7 +198,7 @@ def test_public_declared_length_equal_to_limit_is_accepted(synthetic_public_resp
     synthetic_public_response({"headers": [("Content-Length", "3")]})
     request = Request("https://example.test/audio.mp3")
 
-    with media_archival.open_remote_media(request, timeout=2, max_bytes=3) as response:
+    with media_archival.open_remote_media(request, timeout=30, max_bytes=3) as response:
         assert response.read() == b"abc"
 
 
@@ -356,7 +356,7 @@ def test_incomplete_json_is_refused(synthetic_authenticated_response, framing):
 
     with pytest.raises(OSError, match="complete"):
         with upstream_http.open_authenticated_url(
-            Request("https://example.test/v1/job"), timeout=5
+            Request("https://example.test/v1/job"), timeout=30
         ):
             pytest.fail("incomplete JSON response admitted")
 
@@ -377,7 +377,7 @@ def test_complete_json_is_admitted(synthetic_authenticated_response, status):
     )
 
     with upstream_http.open_authenticated_url(
-        Request("https://example.test/v1/job"), timeout=5
+        Request("https://example.test/v1/job"), timeout=30
     ) as response:
         assert response.read() == body
 
@@ -399,7 +399,7 @@ def test_http_error_status_survives_unreadable_body(synthetic_authenticated_resp
     )
     request = Request("https://example.test/v1/artifact")
     with pytest.raises(HTTPError) as caught:
-        with upstream_http.open_authenticated_url(request, timeout=5, audio=True):
+        with upstream_http.open_authenticated_url(request, timeout=30, audio=True):
             pytest.fail("HTTP error admitted")
     with caught.value as response:
         assert response.code == 500
@@ -423,11 +423,11 @@ def test_partial_response_refused_before_body(
     request = Request("https://example.test/media.mp3")
     if authenticated:
         exchanges = synthetic_authenticated_response(config)
-        response = upstream_http.open_authenticated_url(request, timeout=5, audio=True)
+        response = upstream_http.open_authenticated_url(request, timeout=30, audio=True)
         error = OSError
     else:
         exchanges = synthetic_public_response(config)
-        response = media_archival.open_remote_media(request, timeout=5, max_bytes=1000)
+        response = media_archival.open_remote_media(request, timeout=30, max_bytes=1000)
         error = media_archival.MediaArchivalError
     with pytest.raises(error, match="complete HTTP 200 representation"):
         with response:

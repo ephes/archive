@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update dependencies.
 - Transcribe long audio that its server declares as video, such as `.m4a` as `video/mp4`. Voxhelm
   refused these uploads over 25 MiB. Archive now stores the audio type of the file suffix and
   corrects items stored earlier when it sends them. Archived `.webm` audio, which Voxhelm does not

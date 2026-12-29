@@ -455,8 +455,14 @@ data migration; do not change these identity rules independently of stored hashe
 ```bash
 just install
 just check
+just migrate
 just dev
 ```
+
+`just migrate` creates the SQLite database (`db.sqlite3` in the repository root, or the file named
+by `DJANGO_DB_PATH`); without it the pages answer with a 500 error. Run it again whenever an update
+brings new migrations. `just dev` serves `http://127.0.0.1:8000/`; to sign in there, create an
+account first (see [Admin user](#admin-user)).
 
 Tests of a deadline must not depend on how busy the machine is: give the work under test a
 small budget through `tests/growing_budget.py` and prove the cut-off by what the stalled
@@ -561,7 +567,9 @@ in local development does not add it. Templates must not use inline `<script>`, 
 
 Important values:
 
-- `DJANGO_SETTINGS_MODULE` defaults to `config.settings.local`
+- `DJANGO_SETTINGS_MODULE` defaults to `config.settings.local` for `manage.py` (and so for `just dev`,
+  `just migrate` and `just manage`), to `config.settings.production` for gunicorn (`config/wsgi.py`)
+  and to `config.settings.test` for the tests
 - `DJANGO_SECURE_HSTS_SECONDS` defaults to `31536000` in production
 - `DJANGO_SECRET_KEY`
 - `DJANGO_ALLOWED_HOSTS`

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- README: add the missing `just migrate` to the first steps of development (without it every page
+  that reads items failed), and say that gunicorn uses the production settings by default.
 - Update dependencies.
 - Transcribe long audio that its server declares as video, such as `.m4a` as `video/mp4`. Voxhelm
   refused these uploads over 25 MiB. Archive now stores the audio type of the file suffix and

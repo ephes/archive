@@ -12,7 +12,7 @@ import codecs
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from email.message import Message
 from html.parser import HTMLParser
@@ -62,6 +62,10 @@ class PageFetchTimeoutError(MetadataExtractionError):
 
 class MediaSizeLimitError(MediaArchivalError):
     """A direct download stopped at its caller-supplied byte budget."""
+
+
+class RefusedMediaTypeError(MediaArchivalError):
+    """The server declared a type the caller refused; the body was not downloaded."""
 
 
 @contextmanager
@@ -170,14 +174,20 @@ def _page_error(report: dict[str, Any]) -> MetadataExtractionError:
 
 
 @contextmanager
-def open_remote_media(request: Request, *, timeout: float, max_bytes: int) -> Iterator[addinfourl]:
-    """Fetch a complete media file of at most ``max_bytes`` within ``timeout`` seconds."""
+def open_remote_media(
+    request: Request, *, timeout: float, max_bytes: int, refused_types: Collection[str] = ()
+) -> Iterator[addinfourl]:
+    """Fetch a complete media file of at most ``max_bytes`` within ``timeout`` seconds.
+
+    A declared type in ``refused_types`` ends the request before its body is read.
+    """
     with _run_download_child(
         request,
         timeout=timeout,
         timeout_error=lambda: MediaArchivalError(DIRECT_MEDIA_BUDGET_EXCEEDED),
         stall_timeout=MEDIA_STALL_TIMEOUT_SECONDS,
         max_bytes=max_bytes,
+        refused_types=list(refused_types),
     ) as (path, result, report):
         if result.returncode and report is not None:
             raise _media_error(report) or _invalid_media_report(result)
@@ -206,6 +216,8 @@ def _media_error(report: dict[str, Any]) -> MediaArchivalError | None:
         return None
     if report.get("limit_exceeded") is True:
         return MediaSizeLimitError(f"Media download failed: {detail}")
+    if report.get("refused_type") is True:
+        return RefusedMediaTypeError(f"Media download failed: {detail}")
     error = MediaArchivalError(f"Media download failed: {detail}")
     safe_detail = report.get("safe_error")
     if isinstance(safe_detail, str) and 0 < len(safe_detail) <= 200 and safe_detail.isprintable():

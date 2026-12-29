@@ -72,7 +72,7 @@ def test_relocated_key_is_refused_before_publication_while_sweeper_runs(monkeypa
     _old_mtime(monkeypatch)
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
+        lambda request, timeout, max_bytes, **_: _FakeResponse([b"audio"]),
     )
 
     def sweep_while_paused(stored):
@@ -177,7 +177,7 @@ def test_storage_key_refusal_survives_warning_failure(monkeypatch, caplog):
     monkeypatch.setattr("archive.media_files.logger.warning", fail_warning)
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
+        lambda request, timeout, max_bytes, **_: _FakeResponse([b"audio"]),
     )
 
     assert enrich_item_media_archive(item) is False
@@ -221,7 +221,7 @@ def test_storage_key_refusal_is_recorded_when_a_shared_log_handler_fails(
     monkeypatch.setattr(storage, "save", misreporting_save)
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse([b"audio"]),
+        lambda request, timeout, max_bytes, **_: _FakeResponse([b"audio"]),
     )
     if cleanup_fails:
 

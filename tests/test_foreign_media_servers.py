@@ -335,6 +335,39 @@ def test_audio_file_is_stored_with_an_audio_type(server, name, declared, stored)
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("suffix,declared", [(".mp4", "video/mp4"), (".webm", "video/webm")])
+def test_video_podcast_is_transferred_only_once(server, monkeypatch, suffix, declared):
+    monkeypatch.setattr(remote_fetch, "MEDIA_STALL_TIMEOUT_SECONDS", 2)
+    accepted = []
+
+    def reply(handler):
+        accepted.append(handler.headers["Accept"].split("/")[0])
+        handler.send_response(200)
+        handler.send_header("Content-Type", declared)
+        handler.send_header("Content-Length", "5")
+        handler.end_headers()
+        if accepted[-1] == "audio":
+            # Whoever waits for this body gives up on the stalled connection.
+            handler.wfile.flush()
+            server.closing.wait(30)
+            return
+        handler.wfile.write(b"video")
+
+    def extract(command, **kwargs):
+        Path(command[-1]).write_bytes(b"audio")
+
+    monkeypatch.setattr(media_archival, "run_media_command", extract)
+    server.replies[f"/ep{suffix}"] = reply
+
+    archived = archive_item_audio(_podcast(f"{server.url}/ep{suffix}"))
+
+    assert accepted == ["audio", "video"]
+    assert archived.object_name.endswith("/extracted.mp3")
+    assert archived.source_object_name.endswith(f"/source{suffix}")
+    assert (archived.source_content_type, archived.source_size_bytes) == (declared, 5)
+
+
+@pytest.mark.django_db
 def test_untyped_direct_video_uses_the_requested_file_name(server, tmp_path):
     server.replies["/clip.mp4"] = ({"Location": "/blob/abc"}, b"")
     server.replies["/blob/abc"] = ({"Content-Type": "application/octet-stream"}, b"video")

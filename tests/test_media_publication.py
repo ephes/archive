@@ -105,7 +105,8 @@ def test_truncated_stage_is_refused_before_replacing_previous_media(monkeypatch)
     old_path = item.archived_video_path
     response = _FakeResponse([b"new audio"])
     monkeypatch.setattr(
-        "archive.media_archival.open_remote_media", lambda request, timeout, max_bytes: response
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes, **_: response,
     )
     storage = storages["archive_media"]
     save = storage.save
@@ -140,7 +141,8 @@ def test_single_part_read_of_truncated_stage_is_refused(monkeypatch):
     payload = b"admitted audio"
     response = _FakeResponse([payload])
     monkeypatch.setattr(
-        "archive.media_archival.open_remote_media", lambda request, timeout, max_bytes: response
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes, **_: response,
     )
     storage = storages["archive_media"]
     parts: list[bytes] = []
@@ -169,7 +171,8 @@ def test_storage_sees_admitted_length_and_bytes_after_stage_grows(monkeypatch):
     payload = b"admitted audio"
     response = _FakeResponse([payload])
     monkeypatch.setattr(
-        "archive.media_archival.open_remote_media", lambda request, timeout, max_bytes: response
+        "archive.media_archival.open_remote_media",
+        lambda request, timeout, max_bytes, **_: response,
     )
     storage = storages["archive_media"]
     save = storage.save
@@ -226,7 +229,7 @@ def test_lock_close_failure_preserves_media_admission_outcome(
     monkeypatch.setattr(os, "close", fail_lock_close)
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse([b"admitted audio"]),
+        lambda request, timeout, max_bytes, **_: _FakeResponse([b"admitted audio"]),
     )
     if not admitted:
         monkeypatch.setattr("archive.media_files._temp_free_bytes", lambda: 0)

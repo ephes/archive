@@ -222,7 +222,7 @@ def test_archive_item_audio_refuses_oversized_download_before_any_storage_write(
     settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES = 6
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse([b"1234", b"5678"]),
+        lambda request, timeout, max_bytes, **_: _FakeResponse([b"1234", b"5678"]),
     )
 
     with pytest.raises(MediaArchivalError, match="archive limit"):
@@ -264,17 +264,13 @@ def test_archive_item_audio_rejects_video_downloads_over_size_limit(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("kind", "field"), [(ItemKind.VIDEO, "media_url"), (ItemKind.PODCAST_EPISODE, "audio_url")]
-)
 def test_archive_item_audio_extracts_audio_from_direct_video_and_tracks_source(
-    monkeypatch, kind, field
+    monkeypatch,
 ) -> None:
-    # A video podcast names its video file as the episode's audio.
     item = Item.objects.create(
         original_url="https://example.com/talk",
-        kind=kind,
-        **{field: "https://cdn.example.com/video.mp4"},
+        media_url="https://cdn.example.com/video.mp4",
+        kind=ItemKind.VIDEO,
     )
     _delete_storage_objects(
         f"items/{item.pk}/video/source.mp4",
@@ -305,16 +301,13 @@ def test_archive_item_audio_extracts_audio_from_direct_video_and_tracks_source(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("kind", "field"), [(ItemKind.VIDEO, "media_url"), (ItemKind.PODCAST_EPISODE, "audio_url")]
-)
 def test_archive_item_audio_prefers_video_path_for_webm_video_urls(
-    monkeypatch, kind, field
+    monkeypatch,
 ) -> None:
     item = Item.objects.create(
         original_url="https://example.com/talk",
-        kind=kind,
-        **{field: "https://cdn.example.com/video.webm"},
+        media_url="https://cdn.example.com/video.webm",
+        kind=ItemKind.VIDEO,
     )
     _delete_storage_objects(
         f"items/{item.pk}/video/source.webm",
@@ -441,7 +434,7 @@ def test_archive_item_audio_preserves_stale_video_until_publication(
     storages["archive_media"].save(item.archived_video_path, ContentFile(b"old-video"))
     monkeypatch.setattr(
         "archive.media_archival.open_remote_media",
-        lambda request, timeout, max_bytes: _FakeResponse(
+        lambda request, timeout, max_bytes, **_: _FakeResponse(
             [b"fresh-audio"],
             content_type="audio/mpeg",
             final_url="https://cdn.example.com/audio.mp3",
@@ -708,7 +701,7 @@ def test_direct_audio_download_uses_remaining_budget_after_capacity_wait(monkeyp
         clock += 6
         return 10**15
 
-    def download(request, *, timeout, max_bytes):
+    def download(request, *, timeout, max_bytes, **_):
         seen.append(timeout)
         return _FakeResponse([b"ID3-audio"])
 

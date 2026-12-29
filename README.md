@@ -847,7 +847,9 @@ own timeout; the download budget does not include extraction or storage writes.
 Full direct-media downloads require HTTP 200 without `Content-Range`, a nonempty
 body and, when supplied, one valid nonnegative `Content-Length` matching the bytes
 read through EOF. A declared length above the download's byte limit is refused
-before opening the temporary output or reading the body. The byte limit also
+before opening the temporary output or reading the body. An audio address that
+names a video file and answers with a video type (a video podcast) is likewise
+left before its body, then requested as a video. The byte limit also
 applies to the bytes actually read. Unrequested partial responses, ambiguous lengths
 and premature EOF fail before extraction or storage upload. Previously archived objects remain
 intact; the normal worker failure/backoff and re-queue procedure applies. Without

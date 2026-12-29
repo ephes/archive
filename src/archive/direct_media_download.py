@@ -47,6 +47,10 @@ class _UnsupportedPageType(ValueError):
     """The response is not a page the caller can read."""
 
 
+class _RefusedType(ValueError):
+    """The media has a content type the caller does not want downloaded."""
+
+
 class _LimitExceeded(ValueError):
     """The declared or observed body size exceeds the caller's byte budget."""
 
@@ -116,6 +120,8 @@ def main() -> int:
                 # A missing or malformed header reads as text/plain; it says nothing
                 # about the media.
                 content_type = "application/octet-stream"
+            if content_type in options.get("refused_types", ()):
+                raise _RefusedType(f"Refused content type: {content_type}")
             if (
                 metadata_mode
                 and not supports_metadata_content_type(content_type)
@@ -165,6 +171,8 @@ def main() -> int:
         }
     except _UnsupportedPageType as exc:
         info = {"error": str(exc)[:_ERROR_TEXT_LIMIT], "unsupported_type": True}
+    except _RefusedType as exc:
+        info = {"error": str(exc)[:_ERROR_TEXT_LIMIT], "refused_type": True}
     except _LimitExceeded as exc:
         info = {"error": str(exc), "limit_exceeded": True}
     except Exception as exc:

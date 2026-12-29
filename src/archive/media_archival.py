@@ -43,6 +43,7 @@ from archive.models import Item
 from archive.remote_fetch import (
     MEDIA_STALL_TIMEOUT_SECONDS,
     REQUEST_HEADERS,
+    RefusedMediaTypeError,
     open_remote_media,
 )
 
@@ -65,10 +66,6 @@ class ArchivedAudio:
     source_object_name: str = ""
     source_content_type: str = ""
     source_size_bytes: int = 0
-
-
-class _VideoAtAudioAddress(MediaArchivalError):
-    """The item's audio address delivered a video file."""
 
 
 def archive_media_source(item: Item) -> tuple[str | None, str | None]:
@@ -104,8 +101,8 @@ def archive_item_audio(item: Item, timeout: int = 300) -> ArchivedAudio:
                 return _archive_direct_audio(
                     item=item, source_url=audio_source_url, deadline=deadline
                 )
-            except _VideoAtAudioAddress:
-                # A video podcast: download it again as a video and extract its audio.
+            except RefusedMediaTypeError:
+                # A video podcast: download it as a video and extract its audio.
                 video_source_url = audio_source_url
 
     if video_source_url is not None:
@@ -143,6 +140,8 @@ def _archive_direct_audio(item: Item, source_url: str, deadline: float) -> Archi
             request,
             timeout=_remaining_archive_time(deadline),
             max_bytes=settings.ARCHIVE_MEDIA_ARCHIVE_MAX_BYTES,
+            # Servers also send audio files such as .m4a with a video type.
+            refused_types=VIDEO_CONTENT_TYPE_SUFFIXES if detect_video_suffix(source_url) else (),
         ) as response:
             suffix, normalized_content_type = _downloaded_type(
                 response, source_url, AUDIO_CONTENT_TYPE_SUFFIXES, label="media type"
@@ -332,12 +331,6 @@ def _downloaded_type(
     """The file suffix and content type under which a download is stored."""
     content_type = (response.headers.get_content_type() or "").lower()
     final_url = response.geturl() or source_url
-    if (
-        content_type in VIDEO_CONTENT_TYPE_SUFFIXES
-        and content_type not in by_content_type
-        and detect_video_suffix(source_url)
-    ):
-        raise _VideoAtAudioAddress(f"Unsupported {label} for archival: {content_type}")
     suffix = detect_suffix(final_url, content_type, by_content_type=by_content_type)
     if content_type not in GENERIC_CONTENT_TYPES:
         if not suffix:

@@ -856,6 +856,15 @@ window; the rest of the page is not read. Everything read within the window is p
 the limit is enforced, so pages with very large inline head scripts (YouTube watch pages close
 `<head>` about 790 KB in) still yield their `og:` metadata.
 
+Links to a post on X (`x.com` or `twitter.com`, `/<name>/status/<id>`) are not fetched themselves: since
+December 2026 X answers them with an empty application page titled "X". Archive asks X's public oEmbed
+service (`https://publish.x.com/oembed`, no login) for the author and the text instead, for the metadata, the
+summary and article audio. The service shortens posts of more than about 280 characters. A post that is only
+a picture or a link (such as a long article on X) gets its author as title but stays a `link`, without article
+audio. A deleted or protected post fails with `HTTP 404`.
+To repair a post that was archived as "X", clear its title, source, summaries and tags in the admin, save, and run
+`Reprocess selected items`; stored texts are never replaced otherwise.
+
 After a redirect, relative links in the page resolve against the final address, and the source name
 falls back to the final host. Page fetches (metadata, summary and article-audio text) do not ask
 for compression; if a server sends gzip anyway, it is unpacked, with the 1 MiB limit applied to

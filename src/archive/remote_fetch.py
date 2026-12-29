@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import Message
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 from subprocess import run as run_download
 from tempfile import TemporaryDirectory
@@ -27,11 +28,13 @@ from urllib.response import addinfourl
 
 from archive.media_files import MediaArchivalError
 from archive.media_types import DEFAULT_AUDIO_CONTENT_TYPE
+from archive.x_posts import x_post_oembed_url, x_post_page
 
 REQUEST_HEADERS = {
     "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
     "User-Agent": "archive-bot/1.0 (+https://archive.home.xn--wersdrfer-47a.de/)",
 }
+OEMBED_REQUEST_HEADERS = {**REQUEST_HEADERS, "Accept": "application/json"}
 # Common wrong spellings of audio/mpeg.
 MP3_CONTENT_TYPE_ALIASES = frozenset({"audio/mp3", "audio/x-mp3"})
 # A media server may stay silent this long before a download gives up on the
@@ -111,14 +114,17 @@ def open_page(
 
     ``plain_text`` is for reading the page's text: it also admits ``text/plain`` (the
     default for a missing type) and refuses a body cut off before its declared length.
+    A post on X is read through X's oEmbed service, since its own page is empty.
     """
+    oembed_url = x_post_oembed_url(request.full_url)
     with _run_download_child(
-        request,
+        Request(oembed_url, headers=OEMBED_REQUEST_HEADERS) if oembed_url else request,
         timeout=timeout,
         timeout_error=PageFetchTimeoutError,
         max_bytes=max_bytes,
         metadata=True,
         plain_text=plain_text,
+        json=bool(oembed_url),
     ) as (path, result, report):
         if report is None:
             raise MetadataExtractionError("Metadata downloader returned an invalid result")
@@ -134,6 +140,14 @@ def open_page(
         ):
             raise MetadataExtractionError("Metadata downloader returned invalid headers")
         headers = Message()
+        if oembed_url:
+            try:
+                page = x_post_page(path.read_bytes())
+            except ValueError as exc:
+                raise MetadataExtractionError("X returned no readable post") from exc
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            yield SimpleNamespace(url=request.full_url, headers=headers, read=BytesIO(page).read)
+            return
         headers.set_type(content_type)
         headers.set_param("charset", charset)
         with path.open("rb") as source:

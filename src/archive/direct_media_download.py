@@ -120,6 +120,7 @@ def main() -> int:
                 metadata_mode
                 and not supports_metadata_content_type(content_type)
                 and not (options.get("plain_text", False) and content_type == "text/plain")
+                and not (options.get("json", False) and content_type == "application/json")
             ):
                 raise _UnsupportedPageType(f"Unsupported content type: {content_type}")
             body = unpack_gzip(response, max_bytes) if metadata_mode else response

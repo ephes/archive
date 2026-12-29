@@ -25,7 +25,8 @@ Behaviour, configuration and operations are described in the [README](../README.
 5. **The work itself**: `metadata`, `media_archival`, `transcriptions`, `summaries` and
    `article_audio` talk to other servers. They know nothing about statuses and retries.
    - `remote_fetch` is the way to foreign pages and media files: a child process
-     (`direct_media_download`) that can be stopped at the deadline.
+     (`direct_media_download`) that can be stopped at the deadline. Posts on X, whose pages are
+     empty without a browser, become a small page made from X's oEmbed service (`x_posts`).
    - `media_files` holds what every module with large files needs: the shared limit for
      temporary space, reading archived files, and uploads under a reservation.
    - `media_types` and `media_urls` hold the rules for file types and media addresses.

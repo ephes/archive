@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read posts on X through X's public oEmbed service. Since about 20 December 2026 X serves an empty
+  page without a browser, so shared posts were titled "X" and their summaries knew no content.
+  Posts archived in between stay as they are; the README says how to repair one.
 - Report items whose processing step was given up (`given_up_items` per step) and the last sign of
   life of the worker (`worker`) at `/api/health/`. Both used to look healthy. The new admin action
   `Accept failed steps of selected items` settles steps that can never succeed. Migration `0028`

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give up on article audio whose speech job is still queued or running after 24 hours, and show the
+  error on the item. Such a job used to be asked after forever while the item looked merely pending.
 - Read posts on X through X's public oEmbed service. Since about 20 December 2026 X serves an empty
   page without a browser, so shared posts were titled "X" and their summaries knew no content.
   Posts archived in between stay as they are; the README says how to repair one.

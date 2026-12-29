@@ -5,6 +5,7 @@ import json
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from http.client import HTTPException
 from itertools import chain
 from tempfile import NamedTemporaryFile
@@ -29,7 +30,7 @@ from archive.models import EnrichmentStatus, Item, ItemKind
 from archive.summaries import MAX_ARTICLE_AUDIO_SOURCE_CHARS, extract_summary_source_from_url
 from archive.upstream_http import api_url
 from archive.upstream_http import open_authenticated_url as urlopen
-from archive.upstream_jobs import artifact_path, wire_id, wire_state
+from archive.upstream_jobs import artifact_path, wire_datetime, wire_id, wire_state
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ class ArticleAudioJobUpdate:
     state: str
     artifact_path: str = ""
     error_message: str = ""
+    created_at: datetime | None = None
 
     @property
     def is_complete(self) -> bool:
@@ -440,7 +442,9 @@ def _parse_job_update(payload: dict[str, object]) -> ArticleAudioJobUpdate:
             error_message="Article audio job failed",
         )
 
-    return ArticleAudioJobUpdate(job_id=job_id, state=state)
+    return ArticleAudioJobUpdate(
+        job_id=job_id, state=state, created_at=wire_datetime(payload.get("created_at"))
+    )
 
 
 def _api_url(path: str) -> str:

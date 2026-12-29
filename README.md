@@ -972,6 +972,13 @@ operator review:
   keeps running meanwhile. (A transcription job is polled until its maximum age, see above.)
 - If the API's host is no longer listed as free when a retry comes due, the step fails instead.
 - A job that Voxhelm itself reports as failed is not submitted again automatically.
+- Article audio whose job is still queued or running 24 hours after Voxhelm created it (`created_at`
+  in the job's status) fails with `Article audio job ... did not finish within 86400 s` and is not
+  asked after again. Look at the job in Voxhelm first: as long as it is open there, Voxhelm answers
+  a new request for the same text with the same job, and the step fails again right away. Once the
+  job has finished or failed there, start the step again as described in
+  [Re-queueing failed steps](#re-queueing-failed-steps); a finished job's audio is then used. A
+  service that does not report `created_at` is asked without a limit.
 
 When media is archived only on a later attempt, the transcript step is queued again if the item has
 no transcript of that media yet: YouTube pages and audio over 25 MiB can only be transcribed from

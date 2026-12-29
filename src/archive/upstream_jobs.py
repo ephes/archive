@@ -1,6 +1,10 @@
 """Small wire-value admission shared by the two upstream job clients."""
 
 import re
+from datetime import datetime
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 # Synthesis job IDs are stored in Item.article_audio_job_id (max_length=64), so
 # admission uses the storage width: an oversized ID must fail as an invalid
@@ -23,6 +27,15 @@ def wire_state(value: object) -> str:
     if not isinstance(value, str) or value not in {"queued", "running", "succeeded", "failed"}:
         raise ValueError("Invalid upstream job state")
     return value
+
+
+def wire_datetime(value: object) -> datetime | None:
+    """An informative time of the job; anything unusable counts as not stated."""
+    try:
+        parsed = parse_datetime(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return parsed if parsed is not None and timezone.is_aware(parsed) else None
 
 
 def artifact_path(value: object) -> str:

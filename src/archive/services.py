@@ -89,6 +89,8 @@ RETRY_MAY_COST = "Automatic retry cancelled: the configured API is no longer lis
 RENEWAL_MAY_COST = "The audio source changed, but a new transcript may cost money"
 # A batch job may wait this long in Voxhelm's queue before it is given up.
 TRANSCRIPT_JOB_MAX_WAIT_SECONDS = 24 * 60 * 60
+# A speech job, waiting or running, is given up this long after Voxhelm created it.
+ARTICLE_AUDIO_JOB_MAX_AGE_SECONDS = 24 * 60 * 60
 SOURCE_VERSION_FIELDS = (
     "original_url",
     "kind",
@@ -626,10 +628,19 @@ def enrich_item_article_audio(item: Item, timeout: int = 30) -> bool:
         logger.exception("Article audio generation failed for item %s", item.pk)
         return _mark_article_audio_failure(item, str(exc), expected=captured, retry=retry)
 
-    if not update.is_complete and not update.is_pending:
-        return _mark_article_audio_failure(
-            item, update.error_message, expected=captured, retry=False
-        )
+    error_message = update.error_message
+    if update.is_pending and update.created_at is not None:
+        age = (timezone.now() - update.created_at).total_seconds()
+        if age >= ARTICLE_AUDIO_JOB_MAX_AGE_SECONDS:
+            # Voxhelm returns this same job for the same text until it ends there, so
+            # submitting again now would not help.
+            error_message = (
+                f"Article audio job {update.job_id} did not finish within "
+                f"{ARTICLE_AUDIO_JOB_MAX_AGE_SECONDS} s and is still {update.state} in Voxhelm"
+            )
+            logger.warning("Article audio failed for item %s: %s", item.pk, error_message)
+    if error_message or not (update.is_complete or update.is_pending):
+        return _mark_article_audio_failure(item, error_message, expected=captured, retry=False)
     with transaction.atomic(using=using):
         _lock_and_refresh(item, using)
         if not _current_result(item, "article_audio", captured):

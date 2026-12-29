@@ -474,6 +474,73 @@ def test_article_audio_polls_are_bounded(voxhelm):
     assert (item.article_audio_status, item.article_audio_job_id) == (Status.FAILED, "")
 
 
+@pytest.fixture
+def job(monkeypatch):
+    """The one open speech job: Voxhelm returns it for every request with the same text."""
+    job = {"id": "job-1", "state": "queued", "requests": []}
+
+    def answer(request, **kwargs):
+        job["requests"].append(request.get_method())
+        return {**job, "result": {"artifacts": {"mp3": "/v1/jobs/audio.mp3"}}}
+
+    monkeypatch.setattr(article_audio, "_request_json", answer)
+    return job
+
+
+def hours_ago(hours):
+    return (timezone.now() - timedelta(hours=hours)).isoformat()
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_article_audio_job_that_never_ends_fails_visibly(job, state):
+    job["created_at"] = hours_ago(0)
+    item = article()
+    run_pass()
+    job.update(state=state, created_at=hours_ago(23.9))
+    run_due_passes(item)
+    assert (item.article_audio_status, item.article_audio_error) == (Status.PENDING, "")
+
+    job["created_at"] = hours_ago(24.1)
+    run_due_passes(item, passes=3)
+    assert job["requests"] == ["POST", "GET", "GET"]
+    assert item.article_audio_status == Status.FAILED
+    assert item.article_audio_error == (
+        f"Article audio job job-1 did not finish within 86400 s and is still {state} in Voxhelm"
+    )
+    assert (item.article_audio_job_id, item.article_audio_poll_at) == ("", None)
+    assert work_queue.given_up_steps(item) == ["article_audio"]
+
+
+def test_article_audio_given_up_is_completed_by_a_restart_once_the_job_has_ended(job):
+    job["created_at"] = hours_ago(25)
+    item = article()
+    run_pass()
+    item.refresh_from_db()
+    assert item.article_audio_status == Status.FAILED
+
+    # Still open in Voxhelm: the restart gets the same job and says so at once.
+    work_queue.request_item_reprocess(item)
+    run_due_passes(item, passes=2)
+    assert job["requests"] == ["POST", "POST"]
+    assert item.article_audio_error.startswith("Article audio job job-1 did not finish")
+
+    job["state"] = "succeeded"
+    work_queue.request_item_reprocess(item)
+    run_due_passes(item)
+    assert (item.article_audio_status, item.article_audio_error) == (Status.COMPLETE, "")
+    assert item.article_audio_artifact_path == "/v1/jobs/audio.mp3"
+
+
+@pytest.mark.parametrize("created_at", [None, "", 5, "soon", "2026-02-31T00:00:00Z", "2026-02-01"])
+def test_article_audio_job_without_a_usable_creation_time_is_kept(job, created_at):
+    job["created_at"] = created_at
+    item = article()
+    run_pass()
+    run_due_passes(item, passes=2)
+    assert job["requests"] == ["POST", "GET", "GET"]
+    assert (item.article_audio_status, item.article_audio_job_id) == (Status.PENDING, "job-1")
+
+
 @pytest.mark.parametrize("tool", ["admin", "command"])
 @pytest.mark.parametrize("legacy", [False, True])
 def test_failed_article_audio_can_be_started_again(voxhelm, tool, legacy):

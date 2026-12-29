@@ -14,8 +14,6 @@ from urllib.parse import urlparse
 from urllib.request import Request
 
 from django.conf import settings
-from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 
 from archive.api_responses import (
     InvalidAPIJSON,
@@ -37,7 +35,7 @@ from archive.transcription_sources import (
 )
 from archive.upstream_http import api_url
 from archive.upstream_http import open_authenticated_url as urlopen
-from archive.upstream_jobs import artifact_path, wire_id, wire_state
+from archive.upstream_jobs import artifact_path, wire_datetime, wire_id, wire_state
 
 
 class TranscriptionJobFailed(TranscriptionGenerationError):
@@ -432,16 +430,8 @@ def _parse_batch_transcription_job_update(
         )
 
     return BatchTranscriptionJobUpdate(
-        job_id=job_id, state=state, started_at=_aware_datetime(payload.get("started_at"))
+        job_id=job_id, state=state, started_at=wire_datetime(payload.get("started_at"))
     )
-
-
-def _aware_datetime(value: object) -> datetime | None:
-    try:
-        parsed = parse_datetime(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    return parsed if parsed is not None and timezone.is_aware(parsed) else None
 
 
 def check_batch_transcript_coverage(

@@ -804,6 +804,31 @@ def test_editor_form_requires_login_and_creates_item(client, editor_user) -> Non
 
 
 @pytest.mark.django_db
+def test_editor_form_confirms_a_private_item_instead_of_a_404(client, editor_user) -> None:
+    client.force_login(editor_user)
+
+    response = client.post(
+        reverse("archive:item-new"),
+        data={
+            "original_url": "https://example.com/private",
+            "title": "Kept private",
+            "kind": ItemKind.LINK,
+            "podcast_feed_policy": PodcastFeedPolicy.AUTO,
+        },
+        follow=True,
+    )
+
+    item = Item.objects.get(title="Kept private")
+    assert not item.is_public
+    assert response.status_code == 200
+    assert response.redirect_chain == [(reverse("archive:item-new"), 302)]
+    assert f"Saved as private item #{item.pk}." in response.content.decode()
+    # The form is empty again and the notice is shown once.
+    assert "Kept private" not in response.content.decode()
+    assert "Saved as private item" not in client.get(reverse("archive:item-new")).content.decode()
+
+
+@pytest.mark.django_db
 def test_editor_form_exposes_generated_fields_for_manual_edits(client, editor_user) -> None:
     client.force_login(editor_user)
 
@@ -920,6 +945,20 @@ def test_admin_changelist_is_available_for_staff(client, editor_user) -> None:
     response = client.get(reverse("admin:archive_item_changelist"))
 
     assert response.status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_public", [True, False])
+def test_admin_links_to_the_public_page_only_of_public_items(
+    client, editor_user, is_public: bool
+) -> None:
+    item = Item.objects.create(original_url="https://example.com/a", is_public=is_public)
+    client.force_login(editor_user)
+
+    response = client.get(reverse("admin:archive_item_change", args=[item.pk]))
+
+    assert response.status_code == 200
+    assert (b"View on site" in response.content) is is_public
 
 
 @pytest.mark.django_db

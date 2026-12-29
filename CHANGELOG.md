@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Confirm a private item saved in the web form with its number; the form used to end on a 404 page
+  although the item was saved. The admin no longer offers `View on site` for private items.
+- Save once on a double click in the web form. The second request used to answer that the item was
+  a duplicate and that the changes were not saved.
+- Wrap long addresses, words and tags instead of widening the page, and show the search hint in
+  readable contrast.
 - Give up on article audio whose speech job is still queued or running after 24 hours, and show the
   error on the item. Such a job used to be asked after forever while the item looked merely pending.
 - Read posts on X through X's public oEmbed service. Since about 20 December 2026 X serves an empty

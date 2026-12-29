@@ -84,6 +84,15 @@ nav {
     box-shadow: 0 0.5rem 2rem rgba(88, 66, 46, 0.06);
 }
 
+/* Long addresses, words and tags wrap instead of widening the page. */
+.hero,
+.card,
+.detail,
+.form-card,
+.empty {
+    overflow-wrap: anywhere;
+}
+
 .card-title {
     font-size: 1.3rem;
     margin-bottom: 0.5rem;
@@ -198,6 +207,11 @@ select {
     border-radius: 0.9rem;
     font: inherit;
     background: rgba(255, 255, 255, 0.82);
+}
+
+input::placeholder {
+    color: var(--muted);
+    opacity: 1;
 }
 
 button {

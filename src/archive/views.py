@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from django.contrib import messages
 from django.contrib.auth.views import LoginView, LogoutView
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
@@ -240,4 +241,12 @@ class ItemCreateView(CreateView):
         item, created = classify_and_capture_item(item, explicit_kind=item.kind)
         if not created:
             return self.render_to_response(self.get_context_data(form=form, duplicate_item=item))
+        if not item.is_public:
+            # The detail page answers 404 for private items, which looks like a failed save.
+            messages.success(
+                self.request,
+                f"Saved as private item #{item.pk}. It has no public page; "
+                "you find it in the admin.",
+            )
+            return redirect("archive:item-new")
         return redirect(item.get_absolute_url())

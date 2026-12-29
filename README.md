@@ -391,6 +391,8 @@ The API returns `201` with `duplicate: false` for a new item and `200` with `dup
 and the existing `id` / `detail_url` for a repeat. The web form shows a duplicate notice
 with a link to the public existing item (or a private-item notice), preserving submitted
 form values and explaining that those changes were not saved.
+A new private item has no public page, so the web form confirms it by number and starts empty
+again instead of opening the detail page.
 Repeats leave all existing fields and enrichment states untouched, including failed or
 completed jobs: they do not queue summary, transcription, or audio work again. The window
 starts at the item's `shared_at` and is not extended by repeats. After it expires, sharing

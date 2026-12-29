@@ -98,6 +98,12 @@ class ItemAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
         schedule_retired_source_media_cleanup(obj, form.retired_archive_media_paths)
 
+    def get_view_on_site_url(self, obj=None):
+        # A private item has no public page: "View on site" would end in a 404.
+        if obj is not None and not obj.is_public:
+            return None
+        return super().get_view_on_site_url(obj)
+
     @admin.display(description="Podcast feed")
     def podcast_feed_status(self, obj: Item) -> str:
         decision = podcast_feed_decision_for_item(obj)

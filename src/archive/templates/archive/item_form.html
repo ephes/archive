@@ -6,6 +6,9 @@
 <section class="form-card">
     <p class="kicker">Authenticated fallback capture</p>
     <h2>New archive item</h2>
+    {% for message in messages %}
+    <p role="status">{{ message }}</p>
+    {% endfor %}
     {% if duplicate_item %}
     <p role="status">
         This URL was already captured as item #{{ duplicate_item.pk }} within the dedupe window.

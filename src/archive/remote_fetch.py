@@ -65,7 +65,7 @@ class MediaSizeLimitError(MediaArchivalError):
 
 
 class RefusedMediaTypeError(MediaArchivalError):
-    """The server declared a type the caller refused; the body was not downloaded."""
+    """The server declared a type the caller refused."""
 
 
 @contextmanager
@@ -196,6 +196,10 @@ def open_remote_media(
         ):
             raise _invalid_media_report(result)
         content_type = report["content_type"]
+        if content_type in refused_types:
+            # While a deploy replaces the files, a running worker can start an older
+            # helper that does not know the refused types and downloads the body.
+            raise RefusedMediaTypeError(f"Media download failed: Refused type: {content_type}")
         if _is_text_content_type(content_type):
             # A login or error page served with status 200 under a media URL.
             error = MediaArchivalError(f"Media download failed: {TEXT_INSTEAD_OF_MEDIA}")

@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Transfer a video podcast once instead of twice. Archive downloaded the whole file as audio, then
-  again as a video, and both downloads used up the time meant for extracting the audio.
+  again as a video, and both downloads used up the time meant for extracting the audio. A worker
+  that still runs while a deploy puts back the older download helper also recognizes the video
+  instead of storing it as audio or failing.
 - README: add the missing `just migrate` to the first steps of development (without it every page
   that reads items failed), and say that gunicorn uses the production settings by default.
 - Update dependencies.

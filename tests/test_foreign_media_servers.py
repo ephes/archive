@@ -368,6 +368,32 @@ def test_video_podcast_is_transferred_only_once(server, monkeypatch, suffix, dec
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("suffix,declared", [(".mp4", "video/mp4"), (".webm", "video/webm")])
+def test_video_podcast_is_recognized_with_an_older_download_helper(
+    server, monkeypatch, suffix, declared
+):
+    """During a rollback the running worker already starts the previous helper from disk."""
+
+    def older_helper(command, *, input, **kwargs):
+        options = json.loads(input)
+        options.pop("refused_types")
+        return subprocess.run(command, input=json.dumps(options), **kwargs)
+
+    def extract(command, **kwargs):
+        Path(command[-1]).write_bytes(b"audio")
+
+    monkeypatch.setattr(remote_fetch, "run_download", older_helper)
+    monkeypatch.setattr(media_archival, "run_media_command", extract)
+    server.replies[f"/ep{suffix}"] = ({"Content-Type": declared}, b"video")
+
+    archived = archive_item_audio(_podcast(f"{server.url}/ep{suffix}"))
+
+    assert archived.object_name.endswith("/extracted.mp3")
+    assert archived.source_object_name.endswith(f"/source{suffix}")
+    assert (archived.source_content_type, archived.source_size_bytes) == (declared, 5)
+
+
+@pytest.mark.django_db
 def test_untyped_direct_video_uses_the_requested_file_name(server, tmp_path):
     server.replies["/clip.mp4"] = ({"Location": "/blob/abc"}, b"")
     server.replies["/blob/abc"] = ({"Content-Type": "application/octet-stream"}, b"video")

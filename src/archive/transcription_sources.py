@@ -22,7 +22,7 @@ from archive.media_files import (
     open_archived_video,
     temp_space_admission,
 )
-from archive.media_types import GENERIC_CONTENT_TYPES, detect_suffix
+from archive.media_types import GENERIC_CONTENT_TYPES, audio_content_type, detect_suffix
 from archive.models import Item
 from archive.remote_fetch import (
     DIRECT_MEDIA_BUDGET_EXCEEDED,
@@ -80,10 +80,19 @@ class DownloadedMedia:
 class TranscriptionSource:
     kind: str
     location: str
+    # As stored: it identifies the job, so a correction here would transcribe again.
     content_type: str = ""
     size_bytes: int = 0
     # Set for a temporary MP3: the archived audio, which still identifies the job.
     converted_from: TranscriptionSource | None = None
+
+    @property
+    def media_type(self) -> str:
+        """The content type to send, corrected for audio stored under another type."""
+        content_type = self.content_type.lower()
+        if self.kind != "archived_audio":
+            return content_type
+        return audio_content_type(self.location, content_type)
 
 
 def select_transcription_source(item: Item) -> TranscriptionSource | None:
@@ -204,7 +213,7 @@ def _read_archived_media(
     item: Item, source: TranscriptionSource, *, deadline: float
 ) -> DownloadedMedia:
     source_label = "audio" if source.kind == "archived_audio" else "video"
-    content_type = source.content_type.lower()
+    content_type = source.media_type
     suffix = detect_transcription_suffix(url=source.location, content_type=content_type)
     if not suffix:
         raise TranscriptionGenerationError(
@@ -270,10 +279,13 @@ def oversized_archived_video_not_supported() -> TranscriptionGenerationError:
 
 
 def needs_conversion(source: TranscriptionSource) -> bool:
-    content_type = source.content_type.lower()
-    return (
-        source.kind == "archived_audio"
-        and not detect_transcription_suffix(url=source.location, content_type=content_type)
+    if source.kind != "archived_audio":
+        return False
+    content_type = source.media_type
+    suffix = detect_transcription_suffix(url=source.location, content_type=content_type)
+    # Some APIs take WebM audio, but Voxhelm does not.
+    return suffix == ".webm" or (
+        not suffix
         and (
             source.location.lower().endswith(CONVERTED_SUFFIXES)
             or content_type in CONVERTED_CONTENT_TYPES

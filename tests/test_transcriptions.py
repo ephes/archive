@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -1629,9 +1630,17 @@ def fake_conversion(monkeypatch):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "suffix,content_type", [(".opus", "audio/opus"), (".aac", "audio/aac"), ("", "audio/opus")]
+    "suffix,content_type",
+    [
+        (".opus", "audio/opus"),
+        (".aac", "audio/aac"),
+        ("", "audio/opus"),
+        (".webm", "audio/webm"),
+        (".webm", "video/webm"),
+        (".opus", "video/mp4"),
+    ],
 )
-def test_archived_opus_and_aac_are_converted_before_transcription(
+def test_archived_audio_that_voxhelm_refuses_is_converted_before_transcription(
     monkeypatch, settings, fake_conversion, suffix, content_type
 ) -> None:
     settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
@@ -1707,6 +1716,41 @@ def test_long_opus_archived_as_ogg_is_staged_unchanged(voxhelm, fake_conversion)
 
 
 @pytest.mark.django_db
+def test_audio_stored_as_video_is_sent_as_audio(monkeypatch, settings, fake_conversion) -> None:
+    settings.ARCHIVE_TRANSCRIPTION_API_KEY = "key"
+    item = _archived_item(".m4a", "video/mp4", b"archived-audio")
+    sent = []
+
+    def request(*, media, **kwargs):
+        sent.append((media.filename, media.content_type, media.payload))
+        return "Transcript"
+
+    monkeypatch.setattr("archive.transcriptions.request_transcription", request)
+
+    assert generate_item_transcript(item=item) == "Transcript"
+    assert sent == [("transcription-input.m4a", "audio/mp4", b"archived-audio")]
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
+def test_long_audio_stored_as_video_is_staged_as_audio(voxhelm, fake_conversion) -> None:
+    payload = b"archived-audio".ljust(MAX_TRANSCRIPTION_BYTES + 1, b"x")
+    bodies = []
+    voxhelm.on_upload = lambda request: bodies.append(b"".join(request.data))
+    item = _archived_item(".m4a", "video/mp4", payload)
+
+    with pytest.raises(TranscriptionPending) as pending:
+        generate_item_transcript(item=item)
+    assert b'filename="source.m4a"\r\nContent-Type: audio/mp4\r\n' in bodies[0][:300]
+
+    # The stored type still identifies the job, so a job from before is not sent again.
+    stored = f"archived_audio|{item.archived_audio_path}|video/mp4|{len(payload)}"
+    fingerprint = hashlib.sha256(stored.encode()).hexdigest()[:16]
+    assert pending.value.job.job_ref == f"archive-item-{item.pk}-transcript-{fingerprint}"
+    assert fake_conversion.sources == []
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("reads_before_expiry", [0, 1])
 def test_no_archived_audio_is_read_after_the_conversion_budget(
     monkeypatch, settings, fake_conversion, reads_before_expiry
@@ -1771,7 +1815,9 @@ def test_changed_archived_audio_is_not_converted(settings, fake_conversion) -> N
 
 @pytest.mark.django_db
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-@pytest.mark.parametrize("suffix,codec", [(".opus", "libopus"), (".aac", "aac")])
+@pytest.mark.parametrize(
+    "suffix,codec", [(".opus", "libopus"), (".aac", "aac"), (".webm", "libopus")]
+)
 def test_ffmpeg_converts_archived_audio_to_mp3(
     monkeypatch, settings, tmp_path, suffix, codec
 ) -> None:

@@ -316,6 +316,25 @@ def test_requested_file_name_decides_after_a_redirect_to_an_untyped_blob(server,
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "name,declared,stored",
+    [
+        ("ep.m4a", "video/mp4", "audio/mp4"),
+        ("ep.m4a", "application/mp4", "audio/mp4"),
+        ("ep.ogg", "video/ogg", "audio/ogg"),
+        ("ep.m4a", "audio/aac", "audio/aac"),
+    ],
+)
+def test_audio_file_is_stored_with_an_audio_type(server, name, declared, stored):
+    server.replies[f"/{name}"] = ({"Content-Type": declared}, b"audio")
+
+    archived = archive_item_audio(_podcast(f"{server.url}/{name}"))
+
+    assert archived.object_name.endswith(f"/source{name[2:]}")
+    assert archived.content_type == stored
+
+
+@pytest.mark.django_db
 def test_untyped_direct_video_uses_the_requested_file_name(server, tmp_path):
     server.replies["/clip.mp4"] = ({"Location": "/blob/abc"}, b"")
     server.replies["/blob/abc"] = ({"Content-Type": "application/octet-stream"}, b"video")

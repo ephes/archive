@@ -135,9 +135,7 @@ def _encode_multipart_formdata(fields: dict[str, str], media: DownloadedMedia) -
 
 def stage_archived_audio_upload(*, item: Item, source: TranscriptionSource, deadline: float) -> str:
     """Upload the archived audio and return the service's upload identifier."""
-    suffix = detect_transcription_suffix(
-        url=source.location, content_type=source.content_type.lower()
-    )
+    suffix = detect_transcription_suffix(url=source.location, content_type=source.media_type)
     if not suffix:
         raise TranscriptionGenerationError("Unsupported archived audio type for transcription")
 
@@ -166,7 +164,7 @@ def _send_staged_upload(
     *, item: Item, source: TranscriptionSource, suffix: str, deadline: float
 ) -> str:
     filename = _transcription_source_filename(source=source, default_suffix=suffix)
-    content_type = source.content_type.lower() or SUPPORTED_SUFFIXES[suffix]
+    content_type = source.media_type or SUPPORTED_SUFFIXES[suffix]
     boundary = f"archive-{uuid.uuid4().hex}"
     body = _iter_file_multipart_formdata(
         boundary=boundary,

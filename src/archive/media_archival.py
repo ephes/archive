@@ -33,6 +33,7 @@ from archive.media_types import (
     DEFAULT_AUDIO_CONTENT_TYPE,
     GENERIC_CONTENT_TYPES,
     VIDEO_CONTENT_TYPE_SUFFIXES,
+    audio_content_type,
     content_type_for_suffix,
     detect_audio_suffix,
     detect_suffix,
@@ -167,7 +168,7 @@ def _archive_direct_audio(item: Item, source_url: str, deadline: float) -> Archi
 
     return ArchivedAudio(
         object_name=saved_name,
-        content_type=normalized_content_type,
+        content_type=audio_content_type(object_name, normalized_content_type),
         size_bytes=total_bytes,
     )
 

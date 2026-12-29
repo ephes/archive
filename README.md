@@ -899,8 +899,12 @@ source is available, preferring archived local audio first, then archived local 
 direct remote media URLs within the sync API size limit. Oversized archived local audio now stages into
 Voxhelm's batch upload path (`POST /v1/uploads` plus `POST /v1/jobs` with `input.kind=upload`) instead of
 trying to chunk/transcode inside Archive. Archived `.opus` and `.aac` audio, which transcription APIs
-refuse unless its stored content type is one they know (such as `audio/ogg`), is converted to a temporary mono MP3 (64 kbit/s, at most 1 GiB) with `ffmpeg` first; the size of
-that MP3 decides between both paths, and the archived file stays as it is. The worker does not wait for that job: it stores the job id on the
+refuse unless its stored content type is one they know (such as `audio/ogg`), and archived `.webm` audio,
+which Voxhelm refuses, are converted to a temporary mono MP3 (64 kbit/s, at most 1 GiB) with `ffmpeg`
+first; the size of that MP3 decides between both paths, and the archived file stays as it is.
+When a server declares an audio file (by its suffix) as something other than audio, such as `.m4a` as
+`video/mp4`, Archive stores and sends the audio type of the suffix. Items stored earlier keep their
+type, and only the request to the transcription API carries the corrected one. The worker does not wait for that job: it stores the job id on the
 item (`transcript_job_id`, with the job's source fingerprint and submission time), leaves the transcript step
 `pending` with a `transcript_poll_at` time `ARCHIVE_TRANSCRIPTION_POLL_SECONDS` later, and moves on to other
 items. A later pass makes one `GET /v1/jobs/<id>` request: a running job is polled again later, a failed job
@@ -1018,7 +1022,7 @@ Never force recovery while a worker is active.
 Operator note:
 
 - the worker host must have `ffmpeg` installed for video-derived local audio extraction and for
-  transcribing archived `.opus` and `.aac` audio
+  transcribing archived `.opus`, `.aac` and `.webm` audio
 - the worker host must have at least one supported JavaScript runtime installed for `yt-dlp` YouTube page
   downloads; Archive defaults `ARCHIVE_MEDIA_YTDLP_JS_RUNTIMES=node`
 - the transcription API base should point at Voxhelm's `/v1` root if you want oversized archived local audio
@@ -1876,7 +1880,7 @@ Long recordings must pass: archival, staging and the batch job are sized for mul
   direct audio download (the downloaded file is uploaded to storage directly), two for video
   sources (download plus extracted audio) and YouTube pages (download plus MP3 conversion), and the
   archived size for staging (the request body is spooled once before it is sent). Converting
-  `.opus` or `.aac` audio for its transcription counts the archived file, its MP3 and the request body, each of the latter
+  `.opus`, `.aac` or `.webm` audio for its transcription counts the archived file, its MP3 and the request body, each of the latter
   two at their limit of 1 GiB, for a short recording too; the conversion runs within
   `--transcription-timeout`. A failed
   staging request closes any open archived audio reader before releasing the disk lock. A
@@ -1892,7 +1896,7 @@ Long recordings must pass: archival, staging and the batch job are sized for mul
   | Direct video | 34 GiB | 66 GiB |
   | YouTube page | 34 GiB | 50 GiB |
   | Staging for Voxhelm | archived size + 2 GiB | archived size + 2 GiB |
-  | Transcribing converted `.opus`/`.aac` | archived size + 4 GiB | archived size + 4 GiB |
+  | Transcribing converted `.opus`/`.aac`/`.webm` | archived size + 4 GiB | archived size + 4 GiB |
 
   One exclusive lock file, `ARCHIVE_MEDIA_TEMP_LOCK_PATH` (default: the database path plus
   `.media-temp-space.lock`, so a service's private `/tmp` cannot split it and deploys keep it),

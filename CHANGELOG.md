@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Transcribe long audio that its server declares as video, such as `.m4a` as `video/mp4`. Voxhelm
+  refused these uploads over 25 MiB. Archive now stores the audio type of the file suffix and
+  corrects items stored earlier when it sends them. Archived `.webm` audio, which Voxhelm does not
+  take at all, is sent as MP3. Steps that already failed for good need
+  `reprocess_items --only transcript`.
 - Confirm a private item saved in the web form with its number; the form used to end on a 404 page
   although the item was saved. The admin no longer offers `View on site` for private items.
 - Save once on a double click in the web form. The second request used to answer that the item was
